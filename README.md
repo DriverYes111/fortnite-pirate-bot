@@ -337,18 +337,17 @@ Oracle's Always Free VM has a real persistent disk, so `data/secrets.json` survi
 
 For HTTPS, put Caddy or nginx in front of port 3000 and point a domain at the VM.
 
-### Option B — Render
+### Option B — Render (current 24/7 host)
 
-1. Push the project to a private GitHub repository (never commit `.env` or `data/`).
-2. Render → **New Web Service** → connect the repo.
-3. Settings:
-   - Build command: `npm ci`
-   - Start command: `npm start`
-   - Health check path: `/health`
-4. Add all environment variables in the Render dashboard (`DISCORD_TOKEN`, `DISCORD_CLIENT_ID`, `OWNER_DISCORD_ID`, `MASTER_KEY`, etc.).
-5. Deploy, then run `/login` in Discord.
+The live bot runs on Render's free tier at **https://fortnite-pirate-bot.onrender.com**, configured by `render.yaml`.
 
-**Render caveats:** the free plan has no persistent disk and spins down when idle. `data/secrets.json` is lost on every deploy/restart, so you must `/login` again. Use UptimeRobot to keep it awake. For reliable 24/7 operation, use Oracle or attach a paid persistent disk (`DATA_DIR=/var/data`, disk mounted at `/var/data`).
+- Build command `npm ci`; start command `node src/index.js`; health check `/health`; plan `free`.
+- `BOT_ENV_B64` and `EPIC_SECRETS_B64` hold base64 copies of `.env` and `data/secrets.json` (never committed).
+- `src/bootstrap-env.js` recreates the environment and `data/secrets.json` at every boot, so Render's ephemeral disk does not require re-login after a restart.
+- `src/index.js` pings `RENDER_EXTERNAL_URL/health` every 10 minutes. This inbound request prevents the free tier's 15-minute spin-down.
+- Pushing to `main` auto-deploys. To change secrets, update the two environment variables in the Render dashboard and restart the service.
+
+**Render caveats:** the free plan provides 750 instance hours per month, enough for one always-on service. Render may still restart or suspend a free service; when it does, the GitHub Actions fallback below still claims once a day. The repository is public because Render fetches public repos without a GitHub App installation; it contains no tokens, `.env`, or Epic device secrets.
 
 ### Option C — Railway
 
@@ -360,9 +359,9 @@ For HTTPS, put Caddy or nginx in front of port 3000 and point a domain at the VM
 
 Railway's free trial credits are limited; a small Oracle VM is usually cheaper for permanent hosting.
 
-### Option D — This Windows PC (auto-start + crash recovery)
+### Option D — This Windows PC (auto-start + crash recovery, currently stopped)
 
-This is what is installed on the current machine. It keeps the bot running while the PC is **on and awake**, but it is **not** true 24/7 hosting: shutting down, sleeping, or hibernating the PC stops the bot.
+This fallback is installed on this machine. It keeps the bot running while the PC is **on and awake**, but it is **not** true 24/7 hosting: shutting down, sleeping, or hibernating the PC stops the bot. It is currently stopped so that only the Render instance connects to Discord; start it only if you disable Render.
 
 1. Install once from an elevated PowerShell:
    ```powershell
@@ -400,11 +399,11 @@ Stopping the task also stops the bot process. Starting it brings the bot back in
 
 ### Option E — GitHub Actions (free scheduled fallback)
 
-The repo includes `.github/workflows/daily-claim.yml`. It runs the claim in GitHub's cloud at **01:00 UTC** and DMs the summary, so the daily claim still happens when the PC is off. This is a scheduled claimer, not a live Discord gateway: slash commands only respond while the PC bot is running.
+The repo includes `.github/workflows/daily-claim.yml`. It runs the claim in GitHub's cloud at **01:00 UTC** and DMs the summary, so a daily claim still happens if the Render service is suspended or the PC is off. This is a scheduled claimer, not a live Discord gateway: slash commands only respond while the Render/PC bot is running.
 
 - Secrets: `BOT_ENV_B64` and `EPIC_SECRETS_B64` (base64 of `.env` and `data/secrets.json`).
 - Run manually: **Actions → Daily Pirate Shop claim → Run workflow**.
-- Free private-repo minutes are enough for one run per day. Keep the repo private; the secrets are stored as encrypted GitHub Actions secrets.
+- The repository is public so Render can fetch it without a GitHub App; no secrets are committed, and Actions secrets remain encrypted.
 - GitHub may delay scheduled runs by a few minutes during busy periods.
 
 ### UptimeRobot (keep-alive + monitoring)
