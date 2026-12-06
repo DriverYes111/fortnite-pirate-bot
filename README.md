@@ -91,7 +91,8 @@ fortnite-pirate-bot/
 ├─ .gitignore
 ├─ .github/
 │  └─ workflows/
-│     └─ daily-claim.yml
+│     ├─ daily-claim.yml
+│     └─ deploy.yml
 ├─ package.json
 ├─ README.md
 ├─ scripts/
@@ -345,7 +346,7 @@ The live bot runs on Render's free tier at **https://fortnite-pirate-bot.onrende
 - `BOT_ENV_B64` and `EPIC_SECRETS_B64` hold base64 copies of `.env` and `data/secrets.json` (never committed).
 - `src/bootstrap-env.js` recreates the environment and `data/secrets.json` at every boot, so Render's ephemeral disk does not require re-login after a restart.
 - `src/index.js` pings `RENDER_EXTERNAL_URL/health` every 10 minutes. This inbound request prevents the free tier's 15-minute spin-down.
-- Pushing to `main` auto-deploys. To change secrets, update the two environment variables in the Render dashboard and restart the service.
+- Pushing to `main` triggers `.github/workflows/deploy.yml`, which calls Render's deploy API. You can also deploy manually from the Render dashboard.
 
 **Render caveats:** the free plan provides 750 instance hours per month, enough for one always-on service. Render may still restart or suspend a free service; when it does, the GitHub Actions fallback below still claims once a day. The repository is public because Render fetches public repos without a GitHub App installation; it contains no tokens, `.env`, or Epic device secrets.
 
@@ -449,7 +450,7 @@ The bot exposes only `GET /health` and `GET /`. No secrets are returned.
 | DM not received | Allow DMs from server members, share a server with the bot, or set `SUMMARY_CHANNEL_ID`. |
 | `Unknown interaction` / 10062 | The interaction expired (15-minute limit). The run still finishes and the summary is DM'd. |
 | `EADDRINUSE` | Another process is using `PORT`. Change `PORT` or stop the other process. |
-| Render lost the login after deploy | Free Render has no persistent disk. Run `/login` again, or switch to Oracle / a paid disk. |
+| Render lost the login after restart | The boot script restores `data/secrets.json` from `EPIC_SECRETS_B64`. If decryption fails, `MASTER_KEY` and the encrypted file are from different setups: update both secrets together, or run `/login` again. |
 | V-Bucks wallet dropped | The bot warns loudly. Check the account immediately and review the logs. Purchases are only sent with `finalPrice: 0` and `expectedTotalPrice: 0`. |
 
 Logs go to stdout/stderr. On systemd:
