@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: fortnite-pirate-bot
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci
+    startCommand: node src/index.js
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: BOT_ENV_B64
+        sync: false
+      - key: EPIC_SECRETS_B64
+        sync: false

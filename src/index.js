@@ -2,6 +2,12 @@
 
 const { Client, Events, GatewayIntentBits } = require('discord.js');
 
+const { loadEnvFromBase64, materializeSecrets } = require('./bootstrap-env');
+
+// On Render (and similar hosts) the whole .env is provided as one env var.
+// This must run before ./config reads process.env.
+loadEnvFromBase64();
+
 const config = require('./config');
 const { logger, errorInfo } = require('./logger');
 const { SecretsStore } = require('./secrets');
@@ -14,6 +20,10 @@ const { createWebServer } = require('./web/server');
 const { buildOnlineEmbed } = require('./discord/embeds');
 const { deliverPayload } = require('./discord/notify');
 const { loadRuntime, saveRuntime } = require('./runtime');
+
+// Render's filesystem is ephemeral. Recreate the encrypted device auth from
+// the environment before the token manager is constructed.
+materializeSecrets(config.dataDir, config.secretsFile);
 
 const runtime = loadRuntime(config.dataDir);
 const restarts = Number.parseInt(process.env.SUPERVISOR_RESTARTS || '0', 10) || 0;
@@ -49,6 +59,28 @@ const app = createWebServer({ config, state, claimRunner, tokenManager, client }
 const server = app.listen(config.port, '0.0.0.0', () => {
   logger.info(`Health server listening on 0.0.0.0:${config.port} (GET /health).`);
 });
+
+// Render spins a free web service down after 15 minutes without inbound
+// traffic. Ping our own public URL so the bot stays online.
+function startRenderKeepAlive() {
+  const externalUrl = process.env.RENDER_EXTERNAL_URL;
+  if (!externalUrl) return;
+
+  const url = `${externalUrl.replace(/\/+$/, '')}/health`;
+  const ping = () => {
+    fetch(url, { signal: AbortSignal.timeout(15000) })
+      .then((response) => {
+        if (!response.ok) logger.warn(`Keep-alive ping returned HTTP ${response.status}.`);
+      })
+      .catch((err) => logger.warn('Keep-alive ping failed', errorInfo(err)));
+  };
+
+  setTimeout(ping, 30000).unref();
+  setInterval(ping, 10 * 60 * 1000).unref();
+  logger.info('Render keep-alive pings enabled.');
+}
+
+startRenderKeepAlive();
 
 // Schedule immediately: the daily run should not depend on Discord being ready.
 // Notifications wait for the client when needed.
