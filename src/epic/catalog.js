@@ -1,0 +1,448 @@
+'use strict';
+
+const config = require('../config');
+const { request, HttpError } = require('../http');
+const { withTokenRetry } = require('./retry');
+const { itemList } = require('./profiles');
+const { truncate } = require('../util');
+
+class EpicCatalogError extends Error {
+  constructor(message, options) {
+    super(message, options);
+    this.name = 'EpicCatalogError';
+  }
+}
+
+async function fetchCatalog(tokenManager) {
+  try {
+    const response = await withTokenRetry(tokenManager, async () => {
+      const token = await tokenManager.getAccessToken();
+      return request(config.epic.storefrontUrl, {
+        method: 'GET',
+        headers: {
+          Authorization: `bearer ${token.accessToken}`,
+          Accept: 'application/json',
+          'X-EpicGames-Language': 'en',
+          'User-Agent': config.epic.userAgent
+        },
+        timeoutMs: config.epic.timeoutMs
+      });
+    });
+
+    if (!response.data || !Array.isArray(response.data.storefronts)) {
+      throw new EpicCatalogError('Epic returned an empty Item Shop catalog.');
+    }
+    return response.data;
+  } catch (err) {
+    if (err instanceof HttpError) {
+      if (err.status === 401) {
+        throw new EpicCatalogError(
+          'Epic rejected the Item Shop request (401). If this continues, run /logout and /login.',
+          { cause: err }
+        );
+      }
+      if (err.status === 403) {
+        throw new EpicCatalogError(
+          'Epic refused access to the Item Shop (403). Check the Epic client credentials.',
+          { cause: err }
+        );
+      }
+      if (err.status === 429) {
+        throw new EpicCatalogError('Epic is rate-limiting the Item Shop request. Try again shortly.', {
+          cause: err
+        });
+      }
+      throw new EpicCatalogError(
+        `Could not fetch the Item Shop (${err.epicMessage || `HTTP ${err.status}`}).`,
+        { cause: err }
+      );
+    }
+    if (err instanceof EpicCatalogError) throw err;
+    throw new EpicCatalogError(`Could not fetch the Item Shop: ${err.message}`, { cause: err });
+  }
+}
+
+function flattenOffers(catalog) {
+  const byId = new Map();
+
+  for (const storefront of catalog?.storefronts || []) {
+    for (const entry of storefront?.catalogEntries || []) {
+      if (!entry?.offerId) continue;
+
+      const existing = byId.get(entry.offerId);
+      if (existing) {
+        if (!existing._storefronts.includes(storefront.name || '')) {
+          existing._storefronts.push(storefront.name || '');
+        }
+        continue;
+      }
+
+      byId.set(entry.offerId, {
+        ...entry,
+        _storefront: storefront.name || '',
+        _storefronts: [storefront.name || '']
+      });
+    }
+  }
+
+  return [...byId.values()];
+}
+
+function getMtxPrice(entry) {
+  const prices = Array.isArray(entry?.prices) ? entry.prices : [];
+  return prices.find((price) => price?.currencyType === 'MtxCurrency') || null;
+}
+
+const NON_COSMETIC_ATHENA = /^Athena(Quest|Challenge|BattlePass|Account|Resource|Token|Currency)/;
+
+function isCosmeticTemplate(templateId) {
+  if (typeof templateId !== 'string' || !templateId.includes(':')) return false;
+  const prefix = templateId.slice(0, templateId.indexOf(':'));
+
+  if (prefix.startsWith('Athena')) return !NON_COSMETIC_ATHENA.test(prefix);
+  if (prefix.startsWith('Sparks')) return true;
+  if (prefix.startsWith('Cosmetic')) return true;
+  return prefix === 'Vehicle' || prefix === 'VehicleCosmetic';
+}
+
+function cosmeticGrants(entry) {
+  const grants = Array.isArray(entry?.itemGrants) ? entry.itemGrants : [];
+  return grants.filter((grant) => grant && isCosmeticTemplate(grant.templateId));
+}
+
+function metaMap(entry) {
+  const map = new Map();
+  for (const pair of entry?.metaInfo || []) {
+    if (pair?.key) map.set(pair.key, pair.value);
+  }
+  return map;
+}
+
+function offerLabel(entry) {
+  const meta = metaMap(entry);
+  let label = entry?.title || entry?.devName || '';
+
+  label = String(label)
+    .replace(/^\[[^\]]*\]\s*/, '')
+    .replace(/^\d+\s*x\s*/i, '')
+    .replace(/\s+for\s+[\d,.]+\s+(?:MtxCurrency|RealMoney).*$/i, '')
+    .trim();
+
+  if (!label || /^v2:/i.test(label)) {
+    const webUrl = meta.get('webURL') || entry?.meta?.webURL;
+    if (webUrl) {
+      const slug = String(webUrl).split('/').filter(Boolean).pop() || '';
+      label = slug
+        .replace(/\.(png|jpe?g|webp)$/i, '')
+        .replace(/-/g, ' ')
+        .replace(/\b\w/g, (char) => char.toUpperCase());
+    }
+  }
+
+  if (!label) label = entry?.offerId || 'Unknown offer';
+  return truncate(label, 80);
+}
+
+function isBundleOffer(entry) {
+  const grants = cosmeticGrants(entry);
+  const meta = metaMap(entry);
+  const haystack = `${entry?.offerType || ''} ${entry?.devName || ''} ${
+    meta.get('webURL') || ''
+  } ${entry?.catalogGroup || ''}`;
+  return grants.length > 1 || /bundle/i.test(haystack);
+}
+
+const TOKEN_SHOP_STOREFRONTS = new Set([
+  'BRWeeklyStorefront',
+  'BRDailyStorefront',
+  'BRSpecialDaily',
+  'BRSpecialFeatured',
+  'BRStandaloneStorefront',
+  'CommunityVoteWinners'
+]);
+
+function buildInventory(catalog, ownedTemplateIds, options = {}) {
+  const tokenActive = Boolean(options.tokenActive);
+  const tokenUntil = options.tokenUntil || null;
+  const owned = ownedTemplateIds instanceof Set ? ownedTemplateIds : new Set(ownedTemplateIds || []);
+  const offers = flattenOffers(catalog);
+
+  const mtxOffers = [];
+  const zeroPriceOffers = [];
+  const zeroPricePaidOffers = [];
+  const tokenCoveredOffers = [];
+  const eligible = [];
+  const ownedEligible = [];
+
+  for (const entry of offers) {
+    const price = getMtxPrice(entry);
+    const grants = cosmeticGrants(entry);
+    const meta = metaMap(entry);
+    const storefronts = Array.isArray(entry._storefronts)
+      ? entry._storefronts
+      : [entry._storefront || ''];
+    const inTokenShop = storefronts.some((name) => TOKEN_SHOP_STOREFRONTS.has(name));
+    const excludedFromToken = meta.get('DelilahShopExcluded') === 'true';
+
+    if (price) mtxOffers.push(entry);
+
+    const actualZeroPrice = Boolean(price && Number(price.finalPrice) === 0);
+    const tokenCovered =
+      tokenActive &&
+      !actualZeroPrice &&
+      inTokenShop &&
+      grants.length > 0 &&
+      !excludedFromToken &&
+      (!price || price.currencyType === 'MtxCurrency');
+
+    if (!actualZeroPrice && !tokenCovered) continue;
+
+    if (actualZeroPrice) {
+      zeroPriceOffers.push(entry);
+
+      const wasPaid = [price.regularPrice, price.basePrice, price.dynamicRegularPrice].some(
+        (value) => Number(value) > 0
+      );
+      if (wasPaid) zeroPricePaidOffers.push(entry);
+    } else {
+      tokenCoveredOffers.push(entry);
+    }
+
+    if (grants.length === 0) continue;
+
+    const seen = new Set();
+    const unownedGrants = [];
+    for (const grant of grants) {
+      if (!grant.templateId || seen.has(grant.templateId)) continue;
+      seen.add(grant.templateId);
+      if (!owned.has(grant.templateId)) unownedGrants.push(grant);
+    }
+
+    const effectivePrice =
+      actualZeroPrice
+        ? price
+        : {
+            ...(price || {}),
+            currencyType: 'MtxCurrency',
+            currencySubType: price?.currencySubType || '',
+            regularPrice:
+              Number(price?.regularPrice) || Number(price?.basePrice) || 0,
+            finalPrice: 0,
+            basePrice: Number(price?.basePrice) || Number(price?.regularPrice) || 0
+          };
+
+    const item = {
+      offerId: entry.offerId,
+      label: offerLabel(entry),
+      price: effectivePrice,
+      entry,
+      grants,
+      unownedGrants,
+      isBundle: isBundleOffer(entry),
+      section: entry._storefront || '',
+      tokenFree: tokenCovered,
+      tokenUntil: tokenCovered ? tokenUntil : null
+    };
+
+    if (unownedGrants.length === 0) ownedEligible.push(item);
+    else eligible.push(item);
+  }
+
+  return {
+    offers,
+    mtxOffers,
+    zeroPriceOffers,
+    zeroPricePaidOffers,
+    tokenCoveredOffers,
+    eligible,
+    ownedEligible,
+    eligibleCount: eligible.length,
+    ownedCount: ownedEligible.length,
+    zeroPriceCosmeticCount: eligible.length + ownedEligible.length,
+    tokenCoveredCount: tokenCoveredOffers.length
+  };
+}
+
+function pirateTokenItems(commonCoreProfile) {
+  const tokens = [];
+
+  for (const item of itemList(commonCoreProfile)) {
+    const templateId = String(item?.templateId || '');
+    const match = templateId.match(/^Token:delilahshoptoken(2026|2027)$/i);
+    if (!match) continue;
+
+    tokens.push({
+      templateId,
+      year: Number(match[1]),
+      quantity: Number(item.quantity) || 0,
+      attributes: item.attributes || {}
+    });
+  }
+
+  return tokens;
+}
+
+function pirateProfileStatus(commonCoreProfile) {
+  const attributes = commonCoreProfile?.stats?.attributes || {};
+  const purchases = attributes.in_app_purchases || {};
+  const rawUntil =
+    purchases.purchaseProcessingOverride?.delilahShopUntil ||
+    purchases.delilahShopUntil ||
+    null;
+  const until = parseDate(rawUntil);
+  const activatedTokens = Array.isArray(purchases.activatedDelilahTokens)
+    ? purchases.activatedDelilahTokens.filter((value) => typeof value === 'string')
+    : [];
+
+  return {
+    until: until ? until.toISOString() : null,
+    active: Boolean(until && until.getTime() > Date.now()),
+    activatedTokens
+  };
+}
+
+function itemMentionsPirate(item) {
+  const pirate = /delilah|pirateshop|plunder/i;
+  if (pirate.test(String(item?.templateId || ''))) return true;
+
+  const attributes = item?.attributes;
+  if (!attributes || typeof attributes !== 'object') return false;
+
+  for (const [key, value] of Object.entries(attributes)) {
+    if (pirate.test(key)) return true;
+    if (typeof value === 'string' && pirate.test(value)) return true;
+  }
+  return false;
+}
+
+const EXPIRATION_KEY = /expir|end_?time|end_?date|valid_?until|until/i;
+const ACTIVATION_KEY = /activ|start_?time|start_?date|started/i;
+const PIRATE_DURATION_MS = 14 * 24 * 60 * 60 * 1000;
+
+function parseDate(value) {
+  if (typeof value === 'number') {
+    if (value > 1e12) return new Date(value);
+    if (value > 1e9) return new Date(value * 1000);
+    return null;
+  }
+  if (typeof value !== 'string') return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function findPirateExpiration(items) {
+  let latest = null;
+
+  const consider = (date) => {
+    if (date && (!latest || date.getTime() > latest.getTime())) latest = date;
+  };
+
+  const scan = (value, depth) => {
+    if (!value || depth > 5) return;
+
+    if (Array.isArray(value)) {
+      for (const entry of value) scan(entry, depth + 1);
+      return;
+    }
+
+    if (typeof value !== 'object') return;
+
+    for (const [key, entry] of Object.entries(value)) {
+      const date = parseDate(entry);
+      if (date) {
+        if (EXPIRATION_KEY.test(key)) consider(date);
+        else if (ACTIVATION_KEY.test(key)) consider(new Date(date.getTime() + PIRATE_DURATION_MS));
+      }
+      if (entry && typeof entry === 'object') scan(entry, depth + 1);
+    }
+  };
+
+  for (const item of items) scan(item?.attributes, 0);
+  return latest ? latest.toISOString() : null;
+}
+
+function detectPirateStatus(commonCoreProfile, inventory) {
+  const tokenItems = pirateTokenItems(commonCoreProfile);
+  const relatedItems = itemList(commonCoreProfile).filter((item) => itemMentionsPirate(item));
+  const itemExpiration = findPirateExpiration(relatedItems);
+  const profileStatus = pirateProfileStatus(commonCoreProfile);
+
+  const expirationCandidates = [profileStatus.until, itemExpiration]
+    .filter(Boolean)
+    .map((value) => new Date(value))
+    .filter((date) => !Number.isNaN(date.getTime()));
+  const expiration = expirationCandidates.length
+    ? new Date(Math.max(...expirationCandidates.map((date) => date.getTime()))).toISOString()
+    : null;
+
+  const zeroPriceOffers = Array.isArray(inventory?.zeroPriceOffers)
+    ? inventory.zeroPriceOffers
+    : [];
+  const zeroPricePaidOffers = Array.isArray(inventory?.zeroPricePaidOffers)
+    ? inventory.zeroPricePaidOffers
+    : [];
+  const mtxOffers = Array.isArray(inventory?.mtxOffers) ? inventory.mtxOffers : [];
+
+  const zeroPriceCount = zeroPriceOffers.length;
+  const paidButFreeCount = zeroPricePaidOffers.length;
+  const mtxOfferCount = mtxOffers.length;
+  const freeRatio = mtxOfferCount > 0 ? zeroPriceCount / mtxOfferCount : 0;
+  const paidRatio = mtxOfferCount > 0 ? paidButFreeCount / mtxOfferCount : 0;
+  const activeFromPricing = mtxOfferCount > 0 && (freeRatio > 0.5 || paidRatio > 0.5);
+
+  const itemExpiry = itemExpiration ? new Date(itemExpiration) : null;
+  const activeFromProfile = Boolean(
+    profileStatus.active || (itemExpiry && itemExpiry.getTime() > Date.now())
+  );
+  const active = activeFromPricing || activeFromProfile;
+
+  const activatedYears = profileStatus.activatedTokens
+    .map((token) => String(token).match(/delilahshoptoken(2026|2027)/i))
+    .filter(Boolean)
+    .map((match) => Number(match[1]));
+
+  return {
+    active,
+    activeFromPricing,
+    activeFromProfile,
+    ratio: freeRatio,
+    freeRatio,
+    paidRatio,
+    zeroPriceCount,
+    paidButFreeCount,
+    mtxOfferCount,
+    tokenItems,
+    tokenOwned: tokenItems.length > 0,
+    expiration,
+    activeUntil: expiration,
+    activatedTokens: profileStatus.activatedTokens,
+    activatedYears,
+    tokenCoveredCount: Number(inventory?.tokenCoveredCount) || 0,
+    source: activeFromProfile ? 'profile' : activeFromPricing ? 'pricing' : 'none'
+  };
+}
+
+function sortForClaiming(items) {
+  return [...items].sort((a, b) => {
+    if (a.isBundle !== b.isBundle) return a.isBundle ? -1 : 1;
+    if (a.isBundle && b.isBundle) {
+      return b.unownedGrants.length - a.unownedGrants.length || a.label.localeCompare(b.label);
+    }
+    return a.label.localeCompare(b.label);
+  });
+}
+
+module.exports = {
+  fetchCatalog,
+  flattenOffers,
+  getMtxPrice,
+  isCosmeticTemplate,
+  cosmeticGrants,
+  offerLabel,
+  isBundleOffer,
+  buildInventory,
+  detectPirateStatus,
+  pirateProfileStatus,
+  sortForClaiming,
+  EpicCatalogError
+};

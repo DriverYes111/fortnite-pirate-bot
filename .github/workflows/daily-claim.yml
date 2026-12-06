@@ -1,0 +1,55 @@
+name: Daily Pirate Shop claim
+
+on:
+  schedule:
+    # 01:00 UTC: one hour after the shop reset. The local bot (when its PC is
+    # on) claims at 00:00; this job is the fallback for when the PC is off.
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: pirate-shop-claim
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  claim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out the bot
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --omit=dev
+
+      - name: Write runtime secrets
+        env:
+          BOT_ENV_B64: ${{ secrets.BOT_ENV_B64 }}
+          EPIC_SECRETS_B64: ${{ secrets.EPIC_SECRETS_B64 }}
+        run: |
+          set -euo pipefail
+          test -n "$BOT_ENV_B64"
+          test -n "$EPIC_SECRETS_B64"
+          mkdir -p data
+          printf '%s' "$BOT_ENV_B64" | base64 -d > .env
+          printf '%s' "$EPIC_SECRETS_B64" | base64 -d > data/secrets.json
+          chmod 600 .env data/secrets.json
+
+      - name: Run one claim
+        env:
+          CLAIM_INITIAL_DELAY_MS: '15000'
+        run: node scripts/run-once.js
+
+      - name: Remove secrets
+        if: always()
+        run: rm -f .env data/secrets.json data/runtime.json
