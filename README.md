@@ -362,7 +362,7 @@ Railway's free trial credits are limited; a small Oracle VM is usually cheaper f
 
 ### Option D — This Windows PC (auto-start + crash recovery, currently stopped)
 
-This fallback is installed on this machine. It keeps the bot running while the PC is **on and awake**, but it is **not** true 24/7 hosting: shutting down, sleeping, or hibernating the PC stops the bot. It is currently stopped so that only the Render instance connects to Discord; start it only if you disable Render.
+This fallback is installed on this machine (**currently disabled**) so that only the Render instance connects to Discord. It keeps the bot running while the PC is **on and awake**, but it is **not** true 24/7 hosting: shutting down, sleeping, or hibernating the PC stops the bot. To use it, stop the Render service first, then enable and start the task.
 
 1. Install once from an elevated PowerShell:
    ```powershell
@@ -381,6 +381,8 @@ Useful commands:
 ```powershell
 Get-ScheduledTask FortnitePirateBot
 Get-ScheduledTaskInfo FortnitePirateBot
+Disable-ScheduledTask FortnitePirateBot   # keep installed but do not start at boot/logon
+Enable-ScheduledTask FortnitePirateBot    # re-enable the PC fallback
 Stop-ScheduledTask FortnitePirateBot
 Start-ScheduledTask FortnitePirateBot
 Get-Content C:\fortnite-pirate-bot\logs\supervisor.log -Tail 50 -Wait
