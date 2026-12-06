@@ -87,12 +87,17 @@ Treat `data/secrets.json` **and** `MASTER_KEY` like a password. Together they ca
 ```text
 fortnite-pirate-bot/
 ├─ .env.example
+├─ .gitattributes
 ├─ .gitignore
+├─ .github/
+│  └─ workflows/
+│     └─ daily-claim.yml
 ├─ package.json
 ├─ README.md
 ├─ scripts/
 │  ├─ generate-key.js
 │  ├─ install-autostart.ps1
+│  ├─ run-once.js
 │  └─ supervisor.js
 ├─ test/
 │  └─ smoke.js
@@ -392,6 +397,15 @@ Start-ScheduledTask FortnitePirateBot
 Stopping the task also stops the bot process. Starting it brings the bot back in about 10 seconds.
 
 **Windows sleep still pauses the bot.** Set **Settings → System → Power** to never sleep while plugged in if the PC should stay online overnight. If the PC must be off, use Option A (Oracle) instead.
+
+### Option E — GitHub Actions (free scheduled fallback)
+
+The repo includes `.github/workflows/daily-claim.yml`. It runs the claim in GitHub's cloud at **01:00 UTC** and DMs the summary, so the daily claim still happens when the PC is off. This is a scheduled claimer, not a live Discord gateway: slash commands only respond while the PC bot is running.
+
+- Secrets: `BOT_ENV_B64` and `EPIC_SECRETS_B64` (base64 of `.env` and `data/secrets.json`).
+- Run manually: **Actions → Daily Pirate Shop claim → Run workflow**.
+- Free private-repo minutes are enough for one run per day. Keep the repo private; the secrets are stored as encrypted GitHub Actions secrets.
+- GitHub may delay scheduled runs by a few minutes during busy periods.
 
 ### UptimeRobot (keep-alive + monitoring)
 
