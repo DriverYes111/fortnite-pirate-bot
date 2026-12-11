@@ -229,6 +229,60 @@ async function testDiscordRestore() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+async function testColdRestore() {
+  // The state Render is in after EPIC_SECRETS_B64 is removed: empty disk, no
+  // local vault, no legacy secrets file, only the encrypted DM backup.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pirate-cold-restore-test-'));
+  const masterKey = crypto.randomBytes(32);
+  const ownerId = '555555555555555555';
+  const config = {
+    dataDir: dir,
+    secretsFile: path.join(dir, 'secrets.json'),
+    masterKey,
+    discord: { ownerId, authorizedIds: [ownerId] },
+    claim: { lockedReminderHours: 6 }
+  };
+  const ownerKey = deriveOwnerKey(masterKey);
+  const record = {
+    accountId: 'd'.repeat(32),
+    deviceId: 'e'.repeat(32),
+    secret: 'f'.repeat(32),
+    clientId: 'ec684b8c687f479fadea3cb2ad83f5c6',
+    displayName: 'Cold Restore',
+    linkedAt: new Date().toISOString()
+  };
+
+  const envelope = encryptRecord(record, ownerKey);
+  const message = {
+    id: '900000000000000002',
+    content: vaultMessageContent(ownerId, envelope)
+  };
+  const dm = {
+    messages: {
+      fetch: async () => new Collection([[message.id, message]])
+    }
+  };
+  const client = {
+    isReady: () => true,
+    users: {
+      fetch: async () => ({ createDM: async () => dm })
+    }
+  };
+
+  assert.strictEqual(fs.existsSync(config.secretsFile), false);
+
+  const accounts = new AccountManager({ client, config, state: {} });
+  await accounts.initializeLocal();
+  assert.strictEqual(accounts.isUnlocked(ownerId), false);
+
+  await accounts.restoreFromDiscord();
+  assert.strictEqual(accounts.isUnlocked(ownerId), true);
+  assert.strictEqual(accounts.getAccountSummary(ownerId).linked, true);
+  assert.strictEqual(accounts.getAccountSummary(ownerId).displayName, 'Cold Restore');
+
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 function testCommands() {
   const names = commandData.map((command) => command.toJSON().name);
   for (const name of [
@@ -582,6 +636,7 @@ async function main() {
   testVault();
   await testAccounts();
   await testDiscordRestore();
+  await testColdRestore();
   testCommands();
   testCatalog();
   testErrorsAndAuthCode();

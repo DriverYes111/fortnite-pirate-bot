@@ -297,9 +297,17 @@ class AccountManager {
         // The DM message is the durable copy. A local file is either the same
         // envelope or a just-migrated legacy secret that may be stale (Render
         // recreates data/secrets.json from an old env var on every boot), so
-        // the newest successfully backed-up DM copy always wins.
-        const localMatches = local && local.updatedAt === remote.updatedAt;
-        if (!localMatches) {
+        // the DM copy always wins unless every encrypted field is identical.
+        // Do not trust updatedAt alone: two envelopes can share a millisecond.
+        const sameEnvelope =
+          local &&
+          local.v === remote.v &&
+          local.alg === remote.alg &&
+          local.iv === remote.iv &&
+          local.tag === remote.tag &&
+          local.data === remote.data;
+
+        if (!sameEnvelope) {
           entry.vault.setEnvelope(remote);
           entry.linked = true;
           logger.info('Restored an encrypted Epic vault from a Discord DM backup.');
