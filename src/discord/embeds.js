@@ -183,7 +183,7 @@ function statusDescription(summary) {
   }
   if (summary.status === 'dry_run') return 'Preview only. **No purchases were made.**';
   if (summary.status === 'nothing_to_claim') {
-    return 'Every eligible free cosmetic offer in the current Item Shop is already owned. The bot will check again after the next shop reset.';
+    return 'Every eligible free cosmetic offer in the current Item Shop is already owned. The bot checks again in about 10 minutes.';
   }
   if (summary.safetyStop) {
     return 'A safety check stopped the run. Review the errors below.';
@@ -266,7 +266,7 @@ function buildClaimedFields(claimed) {
 function buildFailureFields(summary) {
   const failures = [];
   for (const item of summary.failed) {
-    failures.push(`• ${item.label}: ${truncate(item.message || 'Unknown error', 120)}`);
+    failures.push(`• ${item.label}: ${truncate(item.message || 'Unknown error', 200)}`);
   }
   if (summary.vbucks?.warning) {
     failures.push(
@@ -296,6 +296,21 @@ function embedTextLength(embeds) {
   return total;
 }
 
+function sourceLabel(source) {
+  switch (source) {
+    case 'cron10':
+      return 'Automatic (10-min check)';
+    case 'cron':
+      return 'Scheduled';
+    case 'startup':
+      return 'Startup catch-up';
+    case 'cloud':
+      return 'Cloud fallback';
+    default:
+      return 'Manual';
+  }
+}
+
 function buildSummaryPayload(summary) {
   const { title, color } = statusTitle(summary.status);
   const description = statusDescription(summary);
@@ -313,7 +328,7 @@ function buildSummaryPayload(summary) {
       field('Failed', `${summary.failed.length}`, true),
       field('V-Bucks', vbucksText(summary), true),
       field('Duration', formatDuration(summary.durationMs), true),
-      field('Source', summary.source === 'cron' ? 'Scheduled (00:00 UTC)' : 'Manual', true)
+      field('Source', sourceLabel(summary.source), true)
     );
 
   if (summary.shopExpiresAt) {
@@ -401,24 +416,45 @@ function buildSummaryPayload(summary) {
   return { embeds, files: [] };
 }
 
-function buildOnlineEmbed({ linked, nextCronAt, lastClaimAt, restarts = 0, catchUp = false }) {
+function buildOnlineEmbed({
+  linkedCount = 0,
+  unlockedCount = 0,
+  authorizedCount = 1,
+  nextClaimAt = null,
+  lastClaimAt = null,
+  restarts = 0,
+  catchUp = false
+} = {}) {
   const recovered = Number(restarts) > 0;
+  const locked = Math.max(0, linkedCount - unlockedCount);
 
   const fields = [
-    field('Epic account', linked ? '✅ Linked' : '⚠️ Not linked — run `/login`'),
-    field('Last claim', lastClaimAt ? discordTime(lastClaimAt, 'R') : 'Never'),
-    field('Next scheduled check', nextCronAt ? discordTime(nextCronAt, 'R') : 'Unknown')
+    field('Epic accounts', `${linkedCount}/${authorizedCount} linked`, true),
+    field('Unlocked now', `${unlockedCount}/${linkedCount || 0}`, true),
+    field('Last claim', lastClaimAt ? discordTime(lastClaimAt, 'R') : 'Never', true),
+    field('Next automatic check', nextClaimAt ? discordTime(nextClaimAt, 'R') : 'In ~10 minutes')
   ];
 
+  if (locked > 0) {
+    fields.push(
+      field(
+        'Locked vaults',
+        `${locked} linked account(s) need their owner to run \`/unlock\` after this restart.`
+      )
+    );
+  }
+
   if (recovered) {
-    fields.push(field('Recovery', `Supervisor restarted the bot after a crash (${restarts} restart(s) this boot).`));
+    fields.push(
+      field('Recovery', `Supervisor restarted the bot after a crash (${restarts} restart(s) this boot).`)
+    );
   }
 
   if (catchUp) {
     fields.push(
       field(
         'Catch-up',
-        'The bot was offline during the last shop reset. It will run a claim check now.'
+        'The bot was offline recently. It is running a claim cycle now to catch anything that appeared.'
       )
     );
   }
@@ -427,21 +463,13 @@ function buildOnlineEmbed({ linked, nextCronAt, lastClaimAt, restarts = 0, catch
     .setTitle('🟢 Pirate Shop Bot online')
     .setColor(COLORS.green)
     .setDescription(
-      'The bot is running and will claim eligible unowned Item Shop cosmetics automatically.'
+      'Automatic checks run every 10 minutes. Only eligible 0 V-Buck offers are claimed.'
     )
     .addFields(fields)
     .setFooter({ text: 'Owner notification — you can mute this DM if you do not want startup pings.' });
 }
 
-function buildErrorEmbed(title, message) {
-  return new EmbedBuilder()
-    .setTitle(`❌ ${title}`)
-    .setColor(COLORS.red)
-    .setDescription(truncate(message || 'Unknown error', 4096))
-    .setFooter({ text: 'Fortnite Pirate Shop Bot' });
-}
-
-function buildLoginEmbed({ authUrl, switchUrl, linkedAccount }) {
+function buildLoginEmbed({ authUrl, switchUrl, linkedAccount, force = false }) {
   const embed = new EmbedBuilder()
     .setTitle('🔐 Link your Epic Games account')
     .setColor(COLORS.blue)
@@ -452,20 +480,98 @@ function buildLoginEmbed({ authUrl, switchUrl, linkedAccount }) {
         '**1.** Open this link and sign in with the Epic account that owns the Pirate Shop token:',
         authUrl,
         '',
-        '**2.** The page shows JSON like `{"authorizationCode":"..."}`. Copy only the code.',
-        `**3.** Run \`/login code:<code>\` within ~5 minutes.`,
+        '**2.** Return here and click **Submit code**.',
         '',
-        `If Epic is already signed into a different account, use this link first:`,
+        '**3.** On the Epic page, copy the `authorizationCode` value from the JSON.',
+        '',
+        '**4.** Paste the code into the modal. Leave **Recovery key** blank to generate one.',
+        '',
+        'The bot shows your recovery key **once** and saves an encrypted backup in your DMs. ' +
+          'Save the key in a password manager. Nobody else can read the vault without it.',
+        '',
+        'If Epic is already signed into a different account, use this link first:',
         switchUrl
       ].join('\n')
     )
     .setFooter({
-      text: linkedAccount
-        ? 'A different account is already linked. Use force:true to replace it.'
-        : 'The authorization code is single-use and expires quickly.'
+      text:
+        linkedAccount && !force
+          ? 'An account is already linked. Use /login force:true to replace it.'
+          : 'The authorization code is single-use and expires quickly.'
     });
 
   return embed;
+}
+
+function buildHelpEmbed() {
+  return new EmbedBuilder()
+    .setTitle('🏴‍☠️ Pirate Shop Bot Help')
+    .setColor(COLORS.blue)
+    .setDescription(
+      'A private bot for **your own Epic account**. It checks the Item Shop every 10 minutes, ' +
+        'claims eligible unowned cosmetics for 0 V-Bucks while Pirate Shop Access is active, ' +
+        'and never activates the token for you.'
+    )
+    .addFields(
+      field(
+        'Commands',
+        [
+          '`/login` — link your Epic account (button + code modal)',
+          '`/unlock` — unlock your vault with your recovery key after a restart',
+          '`/lock` — remove your key from the bot’s memory',
+          '`/accounts` — show your linked account and vault status',
+          '`/shopcheck` — Pirate Shop Access and claimable offers',
+          '`/claimall` — claim now (`dry_run:true` to preview)',
+          '`/logout` — revoke your Epic device login and delete your vault',
+          '`/help` — this message'
+        ].join('\n')
+      ),
+      field(
+        'First-time login',
+        [
+          '**1.** Run `/login` and open the Epic sign-in link.',
+          '**2.** Click **Submit code**, paste the `authorizationCode`, and leave the recovery key blank to generate one.',
+          '**3.** The bot shows the recovery key once. Save it immediately.',
+          '**4.** The encrypted vault backup is sent to your DMs. Do not delete that message.'
+        ].join('\n')
+      ),
+      field(
+        'After a bot restart',
+        [
+          'Run `/unlock` and paste the recovery key. Automatic claims resume immediately.',
+          'The bot DMs you a reminder if your vault is locked. If you lost the key, run `/login force:true` to start over. The old vault cannot be recovered.'
+        ].join('\n')
+      ),
+      field(
+        'Automatic claims',
+        [
+          'Every 10 minutes, bundles first, then singles. Each purchase uses `expectedTotalPrice: 0`.',
+          'Only `MtxCurrency` offers that are actually free are attempted. The V-Bucks balance is checked before and after.',
+          'The token is never activated automatically. Activate it in-game under **Item Shop → Plunder the Item Shop**.'
+        ].join('\n')
+      ),
+      field(
+        'Privacy',
+        [
+          'Your Epic device credentials are encrypted with a 256-bit key that only you hold. The bot stores ciphertext, and your DM backup is also ciphertext.',
+          'The bot owner cannot decrypt your vault from the bot’s storage or DMs. Per-user commands are scoped to the caller; summaries are DM’d only to the account owner.',
+          'The owner does control the hosting and source code. Absolute protection from a malicious owner requires running your own instance. Never share your recovery key with anyone, including the owner.'
+        ].join('\n')
+      ),
+      field(
+        'Safety',
+        'The bot does not spend V-Bucks, buy Battle Pass tiers, or activate the Pirate Shop token. Every purchase is guarded by price checks and a balance check.'
+      )
+    )
+    .setFooter({ text: 'All command replies are ephemeral. Never share your recovery key.' });
+}
+
+function buildErrorEmbed(title, message) {
+  return new EmbedBuilder()
+    .setTitle(`❌ ${title}`)
+    .setColor(COLORS.red)
+    .setDescription(truncate(message || 'Unknown error', 4096))
+    .setFooter({ text: 'Fortnite Pirate Shop Bot' });
 }
 
 module.exports = {
@@ -475,6 +581,7 @@ module.exports = {
   buildOnlineEmbed,
   buildErrorEmbed,
   buildLoginEmbed,
+  buildHelpEmbed,
   statusTitle,
   discordTime
 };

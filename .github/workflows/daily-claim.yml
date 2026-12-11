@@ -1,10 +1,11 @@
-name: Daily Pirate Shop claim
+name: Fallback Pirate Shop claim
 
 on:
   schedule:
-    # 01:00 UTC: one hour after the shop reset. The local bot (when its PC is
-    # on) claims at 00:00; this job is the fallback for when the PC is off.
-    - cron: '0 1 * * *'
+    # Only used when the 24/7 Render service is unhealthy. The service itself
+    # checks and claims every 10 minutes. Running this while Render is healthy
+    # would duplicate-purchase the same offers.
+    - cron: '5 1 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -20,32 +21,62 @@ jobs:
     timeout-minutes: 45
 
     steps:
+      - name: Check whether the cloud bot is healthy
+        id: cloud
+        run: |
+          set -euo pipefail
+          healthy=false
+          # A sleeping Render free service may need 30-90 seconds to wake.
+          # Wait long enough that we do not race its startup catch-up claim.
+          for attempt in 1 2 3 4 5 6; do
+            if body=$(curl -fsS --max-time 20 https://fortnite-pirate-bot.onrender.com/health); then
+              if printf '%s' "$body" | grep -q '"discord":"ready"'; then
+                healthy=true
+                break
+              fi
+            fi
+            sleep 15
+          done
+          echo "healthy=$healthy" >> "$GITHUB_OUTPUT"
+          if [ "$healthy" = "true" ]; then
+            echo "Render is healthy; the 10-minute loop owns claims. Fallback skipped."
+          else
+            echo "Render is unhealthy; running the fallback claim."
+          fi
+
       - name: Check out the bot
+        if: steps.cloud.outputs.healthy != 'true'
         uses: actions/checkout@v4
 
       - name: Set up Node.js
+        if: steps.cloud.outputs.healthy != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: npm
 
       - name: Install dependencies
+        if: steps.cloud.outputs.healthy != 'true'
         run: npm ci --omit=dev
 
       - name: Write runtime secrets
+        if: steps.cloud.outputs.healthy != 'true'
         env:
           BOT_ENV_B64: ${{ secrets.BOT_ENV_B64 }}
           EPIC_SECRETS_B64: ${{ secrets.EPIC_SECRETS_B64 }}
         run: |
           set -euo pipefail
           test -n "$BOT_ENV_B64"
-          test -n "$EPIC_SECRETS_B64"
           mkdir -p data
           printf '%s' "$BOT_ENV_B64" | base64 -d > .env
-          printf '%s' "$EPIC_SECRETS_B64" | base64 -d > data/secrets.json
-          chmod 600 .env data/secrets.json
+          if [ -n "${EPIC_SECRETS_B64:-}" ]; then
+            printf '%s' "$EPIC_SECRETS_B64" | base64 -d > data/secrets.json
+          fi
+          chmod 600 .env
+          [ ! -f data/secrets.json ] || chmod 600 data/secrets.json
 
       - name: Run one claim
+        if: steps.cloud.outputs.healthy != 'true'
         env:
           CLAIM_INITIAL_DELAY_MS: '15000'
         run: node scripts/run-once.js

@@ -438,7 +438,9 @@ class TokenManager {
     this.store.save(record);
     this.prime(normalizeToken(freshToken, record));
 
-    logger.info(`Linked Epic account ${record.displayName} (${record.accountId.slice(-6)})`);
+    // Do not log the Epic display name or account ID: other allowlisted users
+    // share this process, and their account data is private to them.
+    logger.info('Epic device authorization created and verified.');
     return record;
   }
 

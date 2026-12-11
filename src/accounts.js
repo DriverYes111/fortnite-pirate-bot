@@ -1,0 +1,772 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { logger, errorInfo } = require('./logger');
+const { TokenManager, NotLinkedError } = require('./epic/auth');
+const { ClaimRunner } = require('./claim/runner');
+const { SecretsStore } = require('./secrets');
+const {
+  UserVault,
+  VaultError,
+  generateKey,
+  encodeKey,
+  parseKey,
+  deriveOwnerKey,
+  vaultMessageContent,
+  parseVaultMessage
+} = require('./vault');
+const { deliverPayload, waitForReady } = require('./discord/notify');
+const { buildSummaryPayload } = require('./discord/embeds');
+const { recordRun } = require('./claim/state');
+const { sleep } = require('./util');
+
+class VaultLockedError extends Error {
+  constructor(message = 'This Epic vault is locked. Run /unlock with your recovery key.') {
+    super(message);
+    this.name = 'VaultLockedError';
+  }
+}
+
+class MemoryStore {
+  constructor() {
+    this.record = null;
+  }
+
+  exists() {
+    return Boolean(this.record);
+  }
+
+  load() {
+    return this.record;
+  }
+
+  save(record) {
+    this.record = record;
+  }
+
+  delete() {
+    this.record = null;
+  }
+}
+
+class AccountManager {
+  constructor({ client, config, state }) {
+    this.client = client;
+    this.config = config;
+    this.state = state;
+    this.accountsDir = path.join(config.dataDir, 'accounts');
+    this.ownerKey = deriveOwnerKey(config.masterKey);
+    this.entries = new Map();
+    this.cycle = null;
+    this.started = false;
+
+    for (const discordId of config.discord.authorizedIds) {
+      const entry = this._newEntry(discordId);
+      this.entries.set(entry.discordId, entry);
+    }
+  }
+
+  _newEntry(discordId) {
+    const entry = {
+      discordId: String(discordId),
+      filePath: path.join(this.accountsDir, `${discordId}.json`),
+      vault: null,
+      tokenManager: null,
+      claimRunner: null,
+      key: null,
+      linked: false,
+      unlocked: false,
+      displayName: null,
+      accountId: null,
+      linkedAt: null,
+      clientId: null,
+      vaultMessageId: null,
+      lastLockedNoticeAt: 0,
+      lastDigestDate: null,
+      lastFailureSignature: null,
+      lastFailureNoticeAt: 0,
+      lastErrorNoticeAt: 0
+    };
+
+    this._attachVault(entry, null);
+    entry.linked = entry.vault.exists();
+    return entry;
+  }
+
+  _attachVault(entry, key) {
+    const vault = new UserVault({
+      filePath: entry.filePath,
+      discordId: entry.discordId,
+      key
+    });
+
+    vault.onPersist = (envelope) => this._backupVault(entry, envelope);
+    vault.onDelete = () => this._deleteVaultBackup(entry);
+
+    entry.vault = vault;
+    entry.key = key;
+    entry.unlocked = Boolean(key);
+    entry.tokenManager = new TokenManager(vault);
+    entry.claimRunner = new ClaimRunner({
+      tokenManager: entry.tokenManager,
+      label: `user-${entry.discordId.slice(-4)}`
+    });
+    entry.linked = vault.exists();
+  }
+
+  _applyRecord(entry, record) {
+    entry.displayName = record.displayName || 'Unknown';
+    entry.accountId = record.accountId;
+    entry.linkedAt = record.linkedAt || null;
+    entry.clientId = record.clientId || null;
+    entry.linked = true;
+  }
+
+  isAuthorized(discordId) {
+    return this.entries.has(String(discordId));
+  }
+
+  entry(discordId) {
+    const entry = this.entries.get(String(discordId));
+    if (!entry) throw new Error('This Discord user is not authorized to use the bot.');
+    return entry;
+  }
+
+  isLinked(discordId) {
+    return this.entry(discordId).linked;
+  }
+
+  isUnlocked(discordId) {
+    const entry = this.entry(discordId);
+    return entry.linked && entry.unlocked && entry.vault.isUnlocked();
+  }
+
+  getTokenManager(discordId) {
+    const entry = this.entry(discordId);
+    if (!entry.linked) throw new NotLinkedError();
+    if (!this.isUnlocked(discordId)) throw new VaultLockedError();
+    return entry.tokenManager;
+  }
+
+  getClaimRunner(discordId) {
+    const entry = this.entry(discordId);
+    if (!entry.linked) throw new NotLinkedError();
+    if (!this.isUnlocked(discordId)) throw new VaultLockedError();
+    return entry.claimRunner;
+  }
+
+  getAccountSummary(discordId) {
+    const entry = this.entry(discordId);
+    if (!entry.linked) return null;
+
+    if (!this.isUnlocked(discordId)) {
+      return {
+        linked: true,
+        unlocked: false,
+        displayName: null,
+        accountId: null,
+        linkedAt: null,
+        clientId: null
+      };
+    }
+
+    return {
+      linked: true,
+      unlocked: true,
+      displayName: entry.displayName || 'Unknown',
+      accountId: entry.accountId,
+      linkedAt: entry.linkedAt,
+      clientId: entry.clientId
+    };
+  }
+
+  async initialize() {
+    await this.initializeLocal();
+    await this.restoreFromDiscord();
+    await this.notifyLockedUsers();
+    this.started = true;
+  }
+
+  async initializeLocal() {
+    fs.mkdirSync(this.accountsDir, { recursive: true, mode: 0o700 });
+    await this._migrateLegacyOwner();
+
+    for (const entry of this.entries.values()) {
+      entry.linked = entry.vault.exists();
+      if (entry.discordId === this.config.discord.ownerId && entry.linked) {
+        try {
+          entry.vault.unlock(this.ownerKey);
+          const record = entry.vault.load();
+          this._applyRecord(entry, record);
+          entry.unlocked = true;
+          entry.key = this.ownerKey;
+          logger.info('Owner Epic vault unlocked automatically.');
+        } catch (err) {
+          entry.vault.lock();
+          entry.unlocked = false;
+          entry.key = null;
+          logger.warn('Could not auto-unlock the owner Epic vault', errorInfo(err));
+        }
+      }
+    }
+  }
+
+  async _migrateLegacyOwner() {
+    const owner = this.entry(this.config.discord.ownerId);
+    if (owner.vault.exists()) return;
+    if (!fs.existsSync(this.config.secretsFile)) return;
+
+    try {
+      const legacy = new SecretsStore(this.config.secretsFile, this.config.masterKey);
+      const record = legacy.load();
+      if (!record) return;
+
+      this._attachVault(owner, this.ownerKey);
+      // Do not back this up yet: restoreFromDiscord may find a newer backup
+      // encrypted with a recovery key the owner chose. If there is no remote
+      // backup, ensureBackups() writes this migrated copy afterwards.
+      owner.skipNextBackup = true;
+      owner.vault.save(record);
+      this._applyRecord(owner, record);
+      owner.unlocked = true;
+      logger.info('Migrated the legacy Epic account into the owner vault.');
+    } catch (err) {
+      logger.error('Could not migrate the legacy Epic account', errorInfo(err));
+    }
+  }
+
+  async _findVaultMessage(dm, discordId) {
+    let before;
+    for (let page = 0; page < 5; page += 1) {
+      const messages = await dm.messages.fetch({ limit: 100, before });
+      if (!messages || messages.size === 0) break;
+
+      for (const message of messages.values()) {
+        if (parseVaultMessage(message.content, discordId)) return message;
+      }
+
+      if (messages.size < 100) break;
+      before = messages.last()?.id;
+      if (!before) break;
+    }
+
+    // Old backups may be further back than 500 messages in a busy DM. The bot
+    // pins its backup, so check pins as a durable fallback.
+    try {
+      const pinned = await dm.messages.fetchPinned();
+      for (const message of pinned.values()) {
+        if (parseVaultMessage(message.content, discordId)) return message;
+      }
+    } catch {
+      // Pinned messages may be unavailable in some DM states.
+    }
+
+    return null;
+  }
+
+  async restoreFromDiscord() {
+    const ready = await waitForReady(this.client, 60000);
+    if (!ready) {
+      logger.warn('Discord was not ready; encrypted vault backups were not restored.');
+      return;
+    }
+
+    for (const entry of this.entries.values()) {
+      try {
+        const user = await this.client.users.fetch(entry.discordId);
+        const dm = await user.createDM();
+        const message = await this._findVaultMessage(dm, entry.discordId);
+        if (!message) {
+          entry.vaultMessageId = null;
+          continue;
+        }
+
+        const remote = parseVaultMessage(message.content, entry.discordId);
+        if (!remote) continue;
+
+        entry.vaultMessageId = message.id;
+        let local = null;
+        try {
+          local = entry.vault.getEnvelope();
+        } catch (err) {
+          logger.warn('Could not read the local vault', errorInfo(err));
+        }
+
+        // The DM message is the durable copy. A local file is either the same
+        // envelope or a just-migrated legacy secret that may be stale (Render
+        // recreates data/secrets.json from an old env var on every boot), so
+        // the newest successfully backed-up DM copy always wins.
+        const localMatches = local && local.updatedAt === remote.updatedAt;
+        if (!localMatches) {
+          entry.vault.setEnvelope(remote);
+          entry.linked = true;
+          logger.info('Restored an encrypted Epic vault from a Discord DM backup.');
+        }
+      } catch (err) {
+        logger.warn('Could not restore a vault from Discord DMs', errorInfo(err));
+      }
+    }
+
+    // The owner's key is derived from MASTER_KEY and can be unlocked without
+    // user interaction. Other users must run /unlock after a restart.
+    const owner = this.entry(this.config.discord.ownerId);
+    if (owner.vault.exists()) {
+      try {
+        if (!owner.unlocked) owner.vault.unlock(this.ownerKey);
+        const record = owner.vault.load();
+        this._applyRecord(owner, record);
+        owner.unlocked = true;
+        owner.key = this.ownerKey;
+      } catch (err) {
+        owner.vault.lock();
+        owner.unlocked = false;
+        owner.key = null;
+        logger.info(
+          'The owner vault needs its recovery key (it was not encrypted with MASTER_KEY).'
+        );
+        logger.debug('Owner vault unlock detail', errorInfo(err));
+      }
+    }
+
+    await this.ensureBackups();
+  }
+
+  async ensureBackups() {
+    if (!this.client?.isReady()) return;
+
+    for (const entry of this.entries.values()) {
+      if (!entry.linked || entry.vaultMessageId) continue;
+      try {
+        const envelope = entry.vault.getEnvelope();
+        if (envelope) await this._backupVault(entry, envelope);
+      } catch (err) {
+        logger.warn('Could not create a Discord DM vault backup', errorInfo(err));
+      }
+    }
+  }
+
+  async _backupVault(entry, envelope) {
+    if (entry.skipNextBackup) {
+      entry.skipNextBackup = false;
+      return null;
+    }
+
+    if (!this.client?.isReady()) {
+      throw new VaultError('Discord is not ready, so the encrypted DM backup could not be written.');
+    }
+
+    const content = vaultMessageContent(entry.discordId, envelope);
+    const user = await this.client.users.fetch(entry.discordId);
+    const dm = await user.createDM();
+    const message = await dm.send({
+      content,
+      allowedMentions: { parse: [] }
+    });
+
+    try {
+      await message.pin();
+    } catch {
+      // Pinning is a convenience; the recent-message search still works.
+    }
+
+    const previous = entry.vaultMessageId;
+    entry.vaultMessageId = message.id;
+
+    if (previous && previous !== message.id) {
+      try {
+        const old = await dm.messages.fetch(previous);
+        await old.delete();
+      } catch {
+        // The old backup may already be gone.
+      }
+    }
+
+    logger.info('Encrypted Epic vault backed up to Discord DMs.');
+    return message.id;
+  }
+
+  async _deleteVaultBackup(entry) {
+    const messageId = entry.vaultMessageId;
+    entry.vaultMessageId = null;
+    if (!messageId || !this.client?.isReady()) return;
+
+    try {
+      const user = await this.client.users.fetch(entry.discordId);
+      const dm = await user.createDM();
+      const message = await dm.messages.fetch(messageId);
+      await message.delete();
+    } catch {
+      // The user may have deleted the backup already.
+    }
+  }
+
+  async login(discordId, { code, keyText = null, force = false } = {}) {
+    const entry = this.entry(discordId);
+    const warnings = [];
+
+    if (entry.linked && !force) {
+      throw new Error(
+        'An Epic account is already linked to you. Run /logout first, or /login force:true to replace it.'
+      );
+    }
+
+    const key = keyText ? parseKey(keyText) : generateKey();
+    const generated = !keyText;
+
+    // Validate the new code and create the new device auth BEFORE touching the
+    // old account. A bad/expired code must never unlink a working account.
+    const tempStore = new MemoryStore();
+    const tempManager = new TokenManager(tempStore);
+    const record = await tempManager.loginWithCode(code);
+
+    if (entry.linked && force) {
+      if (this.isUnlocked(discordId)) {
+        try {
+          const result = await this.logout(discordId, { quiet: true });
+          warnings.push(...(result.warnings || []));
+        } catch (err) {
+          warnings.push(`Could not revoke the previous Epic login: ${err.message}`);
+        }
+      } else {
+        warnings.push(
+          'The previous vault was locked, so its Epic device authorization could not be revoked. ' +
+            'You can revoke it in your Epic account settings.'
+        );
+        await entry.vault.delete();
+        entry.linked = false;
+        entry.unlocked = false;
+      }
+    }
+
+    this._attachVault(entry, key);
+    entry.vault.save(record);
+
+    try {
+      await entry.vault.flush();
+    } catch (err) {
+      await entry.vault.delete();
+      entry.linked = false;
+      entry.unlocked = false;
+      entry.key = null;
+      throw new Error(
+        `Epic linked successfully, but the encrypted backup could not be sent to your DMs (${err.message}). ` +
+          'Enable DMs from server members and run /login again.'
+      );
+    }
+
+    this._applyRecord(entry, record);
+    entry.unlocked = true;
+    entry.key = key;
+    if (tempManager.cache) entry.tokenManager.prime(tempManager.cache);
+
+    logger.info('Epic account linked to a user vault.');
+
+    return {
+      record: {
+        accountId: record.accountId,
+        displayName: record.displayName || 'Unknown',
+        linkedAt: record.linkedAt
+      },
+      recoveryKey: generated ? encodeKey(key) : null,
+      generated,
+      warnings
+    };
+  }
+
+  async unlock(discordId, keyText) {
+    const entry = this.entry(discordId);
+    if (!entry.vault.exists()) {
+      throw new NotLinkedError();
+    }
+    if (this.isUnlocked(discordId)) {
+      return { alreadyUnlocked: true, summary: this.getAccountSummary(discordId) };
+    }
+
+    const key = parseKey(keyText);
+    try {
+      entry.vault.unlock(key);
+      const record = entry.vault.load();
+      this._applyRecord(entry, record);
+      entry.key = key;
+      entry.unlocked = true;
+      entry.tokenManager.invalidate();
+      logger.info('An Epic vault was unlocked by its owner.');
+      return { alreadyUnlocked: false, summary: this.getAccountSummary(discordId) };
+    } catch (err) {
+      entry.vault.lock();
+      entry.key = null;
+      entry.unlocked = false;
+      throw err;
+    }
+  }
+
+  lock(discordId) {
+    const entry = this.entry(discordId);
+    if (!entry.linked) throw new NotLinkedError();
+
+    entry.vault.lock();
+    entry.tokenManager.invalidate();
+    entry.key = null;
+    entry.unlocked = false;
+    entry.displayName = null;
+    entry.accountId = null;
+    entry.linkedAt = null;
+    entry.clientId = null;
+    return { locked: true };
+  }
+
+  async logout(discordId, { quiet = false } = {}) {
+    const entry = this.entry(discordId);
+    if (!entry.linked) throw new NotLinkedError();
+    if (!this.isUnlocked(discordId)) throw new VaultLockedError();
+
+    const result = await entry.tokenManager.logout();
+    await entry.vault.flush();
+
+    entry.linked = false;
+    entry.unlocked = false;
+    entry.key = null;
+    entry.tokenManager.invalidate();
+    entry.displayName = null;
+    entry.accountId = null;
+    entry.linkedAt = null;
+    entry.clientId = null;
+    entry.vaultMessageId = null;
+
+    if (!quiet) logger.info('A user unlinked their Epic account.');
+    return result;
+  }
+
+  // Deleting a locked vault cannot revoke the Epic device auth because the
+  // device secret is encrypted. Warn the user so they can revoke it in Epic.
+  async deleteLocked(discordId) {
+    const entry = this.entry(discordId);
+    if (!entry.linked) throw new NotLinkedError();
+    if (this.isUnlocked(discordId)) {
+      throw new Error('This vault is unlocked. Use /logout to revoke the Epic login properly.');
+    }
+
+    await entry.vault.delete();
+    entry.tokenManager.invalidate();
+    entry.linked = false;
+    entry.unlocked = false;
+    entry.key = null;
+    entry.displayName = null;
+    entry.accountId = null;
+    entry.linkedAt = null;
+    entry.clientId = null;
+    entry.vaultMessageId = null;
+
+    logger.info('A locked Epic vault was deleted by its owner.');
+
+    return {
+      removed: true,
+      warnings: [
+        'The Epic device login could not be revoked because the vault was locked. ' +
+          'Revoke it at https://www.epicgames.com/account/apps if you want to be sure.'
+      ]
+    };
+  }
+
+  _todayUtc() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  _shouldNotify(entry, summary, force) {
+    if (force) return true;
+    if (summary.status === 'dry_run') return false;
+
+    const now = Date.now();
+    const daily = () => {
+      if (!this.config.claim.dailyDigest) return false;
+      const today = this._todayUtc();
+      if (entry.lastDigestDate !== today) {
+        entry.lastDigestDate = today;
+        return true;
+      }
+      return false;
+    };
+
+    // Real progress is always worth a DM.
+    if (summary.claimed.length > 0) return true;
+
+    // Persistent failures (for example one bad offer) must not DM every
+    // 10 minutes. Notify when the failure set changes, or at most hourly.
+    if (summary.failed.length > 0) {
+      const signature = summary.failed
+        .map((item) => item.offerId || item.label || 'unknown')
+        .sort()
+        .join('|');
+      const changed = signature !== entry.lastFailureSignature;
+      const cooldownPassed = now - entry.lastFailureNoticeAt >= 60 * 60 * 1000;
+
+      if (changed || cooldownPassed) {
+        entry.lastFailureSignature = signature;
+        entry.lastFailureNoticeAt = now;
+        return true;
+      }
+      return daily();
+    }
+
+    if (summary.status === 'error') {
+      if (now - entry.lastErrorNoticeAt >= 60 * 60 * 1000) {
+        entry.lastErrorNoticeAt = now;
+        return true;
+      }
+      return daily();
+    }
+
+    return daily();
+  }
+
+  async _notifyLocked(entry) {
+    const now = Date.now();
+    const cooldown = this.config.claim.lockedReminderHours * 60 * 60 * 1000;
+    if (now - entry.lastLockedNoticeAt < cooldown) return;
+    entry.lastLockedNoticeAt = now;
+
+    const payload = {
+      content:
+        '🔒 Your Epic vault is locked, so automatic Pirate Shop claims are paused. ' +
+        'Run `/unlock` with the recovery key you saved when you linked the account. ' +
+        'The bot cannot recover that key for you.'
+    };
+
+    const delivery = await deliverPayload({
+      client: this.client,
+      config: this.config,
+      payload,
+      recipientId: entry.discordId,
+      allowChannelFallback: false
+    });
+
+    if (!delivery.sent) {
+      logger.warn('Could not send a vault-locked reminder', { error: delivery.error });
+    }
+  }
+
+  async notifyLockedUsers() {
+    for (const entry of this.entries.values()) {
+      if (entry.linked && !this.isUnlocked(entry.discordId)) {
+        await this._notifyLocked(entry);
+      }
+    }
+  }
+
+  async runClaimCycle({ source = 'cron10', force = false } = {}) {
+    if (this.cycle) {
+      return { skipped: true, reason: 'cycle_running' };
+    }
+
+    this.cycle = this._runClaimCycle({ source, force }).finally(() => {
+      this.cycle = null;
+    });
+    return this.cycle;
+  }
+
+  async _runClaimCycle({ source, force }) {
+    const summaries = [];
+
+    for (const entry of this.entries.values()) {
+      if (!entry.linked) continue;
+
+      if (!this.isUnlocked(entry.discordId)) {
+        await this._notifyLocked(entry);
+        summaries.push({ discordId: entry.discordId, skipped: 'locked' });
+        continue;
+      }
+
+      if (entry.claimRunner.isRunning()) {
+        logger.warn('Skipped a scheduled claim because that account is already claiming.');
+        summaries.push({ discordId: entry.discordId, skipped: 'busy' });
+        continue;
+      }
+
+      let result;
+      try {
+        result = await entry.claimRunner.run({ source });
+      } catch (err) {
+        logger.error('Scheduled claim crashed', errorInfo(err));
+        summaries.push({ discordId: entry.discordId, error: err.message });
+        continue;
+      }
+
+      if (!result.started) {
+        summaries.push({ discordId: entry.discordId, skipped: result.reason || 'busy' });
+        continue;
+      }
+
+      const summary = result.summary;
+      recordRun(this.state, summary, entry.discordId);
+      summaries.push({ discordId: entry.discordId, summary });
+
+      if (this._shouldNotify(entry, summary, force)) {
+        const delivery = await deliverPayload({
+          client: this.client,
+          config: this.config,
+          payload: buildSummaryPayload(summary),
+          recipientId: entry.discordId,
+          allowChannelFallback: entry.discordId === this.config.discord.ownerId
+        });
+
+        if (!delivery.sent) {
+          logger.warn('Claim summary delivery failed', { error: delivery.error });
+        }
+      }
+
+      if (this.config.claim.accountGapMs > 0) {
+        await sleep(this.config.claim.accountGapMs);
+      }
+    }
+
+    this.state.lastCycleAt = new Date().toISOString();
+    this.state.nextClaimAt = new Date(
+      Date.now() + this.config.claim.intervalMinutes * 60 * 1000
+    ).toISOString();
+    if (typeof this.state.persist === 'function') {
+      this.state.persist({
+        lastCycleAt: this.state.lastCycleAt,
+        nextClaimAt: this.state.nextClaimAt
+      });
+    }
+
+    const claimed = summaries.reduce(
+      (total, item) => total + (item.summary?.claimed?.length || 0),
+      0
+    );
+    logger.info(
+      `Claim cycle (${source}) finished: ${summaries.length} account(s), ${claimed} claimed.`
+    );
+
+    return { summaries };
+  }
+
+  getHealthSummary() {
+    const entries = [...this.entries.values()];
+    return {
+      authorized: entries.length,
+      linked: entries.filter((entry) => entry.linked).length,
+      unlocked: entries.filter((entry) => entry.linked && entry.unlocked).length,
+      claiming:
+        Boolean(this.cycle) ||
+        entries.some((entry) => Boolean(entry.claimRunner?.isRunning()))
+    };
+  }
+
+  shutdown() {
+    for (const entry of this.entries.values()) {
+      if (entry.vault) entry.vault.lock();
+      if (entry.tokenManager) entry.tokenManager.invalidate();
+      entry.unlocked = false;
+      entry.key = null;
+    }
+  }
+}
+
+module.exports = {
+  AccountManager,
+  VaultLockedError,
+  MemoryStore
+};

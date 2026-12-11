@@ -3,7 +3,7 @@
 const express = require('express');
 const { logger } = require('../logger');
 
-function createWebServer({ config, state, claimRunner, tokenManager, client }) {
+function createWebServer({ config, state, accounts, client }) {
   const app = express();
   app.disable('x-powered-by');
 
@@ -17,20 +17,35 @@ function createWebServer({ config, state, claimRunner, tokenManager, client }) {
     res.type('text/plain').send('Fortnite Pirate Shop Bot is running. GET /health');
   });
 
-  // UptimeRobot / Render health check. Never exposes credentials.
+  // UptimeRobot / Render health check. Never exposes credentials, account
+  // names, Discord IDs, or vault contents.
   app.get('/health', (req, res) => {
+    const accountHealth = accounts?.getHealthSummary?.() || {
+      authorized: 0,
+      linked: 0,
+      unlocked: 0,
+      claiming: false
+    };
+
     res.status(200).json({
       status: 'ok',
       uptimeSeconds: Math.floor(process.uptime()),
       discord:
         typeof client?.isReady === 'function' && client.isReady() ? 'ready' : 'starting',
-      linked: tokenManager.isLinked(),
-      claiming: claimRunner.isRunning(),
+      accounts: {
+        authorized: accountHealth.authorized,
+        linked: accountHealth.linked,
+        unlocked: accountHealth.unlocked
+      },
+      linked: accountHealth.linked > 0,
+      claiming: Boolean(accountHealth.claiming),
       autoClaim: config.claim.autoClaimEnabled,
-      cron: {
+      claimCycle: {
         schedule: config.claim.cronSchedule,
         timezone: config.claim.timezone,
-        next: state.nextCronAt || null
+        everyMinutes: config.claim.intervalMinutes,
+        last: state.lastCycleAt || state.lastCronAt || null,
+        next: state.nextClaimAt || state.nextCronAt || null
       },
       lastClaimAt: state.lastClaimAt || null,
       lastClaim: state.lastClaim || null,

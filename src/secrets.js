@@ -16,12 +16,12 @@ class SecretsError extends Error {
 
 function assertRecord(record) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
-    throw new SecretsError('data/secrets.json does not contain an account record.');
+    throw new SecretsError('The Epic account record is not valid. Run /login again.');
   }
 
   for (const key of ['accountId', 'deviceId', 'secret', 'clientId']) {
     if (typeof record[key] !== 'string' || record[key].length === 0) {
-      throw new SecretsError(`data/secrets.json is missing "${key}". Run /login again.`);
+      throw new SecretsError(`The Epic account record is missing "${key}". Run /login again.`);
     }
   }
 
@@ -29,11 +29,15 @@ function assertRecord(record) {
     record.clientSecret !== undefined &&
     (typeof record.clientSecret !== 'string' || record.clientSecret.length === 0)
   ) {
-    throw new SecretsError('data/secrets.json contains an invalid clientSecret. Run /login again.');
+    throw new SecretsError(
+      'The Epic account record contains an invalid clientSecret. Run /login again.'
+    );
   }
 
   if (!/^[0-9a-f]{32}$/i.test(record.accountId)) {
-    throw new SecretsError('data/secrets.json contains an invalid accountId. Run /login again.');
+    throw new SecretsError(
+      'The Epic account record contains an invalid accountId. Run /login again.'
+    );
   }
 }
 
@@ -155,4 +159,4 @@ class SecretsStore {
   }
 }
 
-module.exports = { SecretsStore, SecretsError };
+module.exports = { SecretsStore, SecretsError, assertRecord };

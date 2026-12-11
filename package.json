@@ -2,7 +2,7 @@
   "name": "fortnite-pirate-shop-bot",
   "version": "1.0.0",
   "private": true,
-  "description": "Personal, owner-locked Fortnite Pirate Shop checker and 0 V-Buck claimer with Discord commands",
+  "description": "Private multi-user Fortnite Pirate Shop checker and 0 V-Buck claimer with per-user encrypted vaults",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",

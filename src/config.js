@@ -39,6 +39,15 @@ function readBool(name, fallback) {
   return ['1', 'true', 'yes', 'on'].includes(raw.toLowerCase());
 }
 
+function readList(name) {
+  const raw = readString(name);
+  if (raw === undefined) return [];
+  return raw
+    .split(/[\s,]+/)
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
 function parseMasterKey(raw) {
   if (!raw) {
     throw new Error('MASTER_KEY is not set. Run "npm run keygen" and put the result in .env.');
@@ -85,6 +94,19 @@ for (const [name, value] of [
   }
 }
 
+// The owner is always authorized. Additional ID(s) are comma- or
+// whitespace-separated in AUTHORIZED_DISCORD_IDS.
+const authorizedIds = [
+  ...new Set([ownerDiscordId, ...readList('AUTHORIZED_DISCORD_IDS')])
+];
+for (const id of authorizedIds) {
+  if (!/^\d{5,25}$/.test(id)) {
+    throw new Error(
+      'AUTHORIZED_DISCORD_IDS contains an invalid Discord ID (expected digits only).'
+    );
+  }
+}
+
 const claimDelayMinMs = readInt('CLAIM_DELAY_MIN_MS', 1500, { min: 0, max: 60000 });
 const claimDelayMaxMs = readInt('CLAIM_DELAY_MAX_MS', 2000, { min: 0, max: 60000 });
 if (claimDelayMaxMs < claimDelayMinMs) {
@@ -103,6 +125,7 @@ module.exports = {
     token: requireString('DISCORD_TOKEN'),
     clientId: discordClientId,
     ownerId: ownerDiscordId,
+    authorizedIds,
     guildId: discordGuildId || null,
     summaryChannelId: summaryChannelId || null
   },
@@ -141,9 +164,19 @@ module.exports = {
     dryRun: readBool('DRY_RUN', false),
     delayMinMs: claimDelayMinMs,
     delayMaxMs: claimDelayMaxMs,
-    shopSettleSeconds: readInt('SHOP_SETTLE_SECONDS', 60, { min: 0, max: 600 }),
-    cronSchedule: readString('CRON_SCHEDULE', '0 0 * * *'),
+    shopSettleSeconds: readInt('SHOP_SETTLE_SECONDS', 0, { min: 0, max: 600 }),
+    // Every 10 minutes, one minute after the hour. The one-minute offset gives
+    // Epic time to publish a refreshed shop.
+    cronSchedule: readString('CRON_SCHEDULE', '1,11,21,31,41,51 * * * *'),
     timezone: 'UTC',
+    intervalMinutes: readInt('CLAIM_INTERVAL_MINUTES', 10, { min: 1, max: 60 }),
+    accountGapMs: readInt('CLAIM_ACCOUNT_GAP_MS', 5000, { min: 0, max: 60000 }),
+    startupClaimDelayMs: readInt('STARTUP_CLAIM_DELAY_MS', 15000, {
+      min: 0,
+      max: 600000
+    }),
+    lockedReminderHours: readInt('LOCKED_REMINDER_HOURS', 6, { min: 1, max: 168 }),
+    dailyDigest: readBool('DAILY_DIGEST', true),
     vbucksBalanceGuard: readBool('VBUCKS_BALANCE_GUARD', true)
   },
 

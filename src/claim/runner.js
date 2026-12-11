@@ -174,6 +174,12 @@ class ClaimRunner {
       let processed = 0;
       let purchaseCount = 0;
 
+      // Bundle purchases can take a few seconds to appear in QueryProfile.
+      // Track the grants locally so a lagging profile does not make us buy a
+      // single that the bundle already included (Epic answers that with
+      // purchase_not_allowed / "exceeding the limit of 0").
+      const claimedGrantIds = new Set();
+
       const processItem = async (item, phase) => {
         if (purchaseCount > 0) {
           const delay = randomInt(config.claim.delayMinMs, config.claim.delayMaxMs);
@@ -205,6 +211,7 @@ class ClaimRunner {
         });
 
         if (result.status === 'claimed') {
+          for (const grant of item.unownedGrants) claimedGrantIds.add(grant.templateId);
           summary.claimed.push({
             offerId: item.offerId,
             label: item.label,
@@ -234,6 +241,12 @@ class ClaimRunner {
             message: result.message,
             attempts: result.attempts
           });
+          // The item label and Epic error go only into the user's private DM.
+          // The shared process log records that a failure happened, not what
+          // another allowlisted user was trying to claim.
+          logger.warn(
+            `A claim failed (${result.attempts || 0} attempt(s)); details are in the private summary.`
+          );
 
           if (result.safetyStop) summary.safetyStop = true;
           if (/auth|401|session|token/i.test(result.message || '')) {
@@ -291,7 +304,8 @@ class ClaimRunner {
           const remainingSingles = [];
           for (const item of singles) {
             const stillMissing = item.unownedGrants.some(
-              (grant) => !ownedAfter.has(grant.templateId)
+              (grant) =>
+                !ownedAfter.has(grant.templateId) && !claimedGrantIds.has(grant.templateId)
             );
             if (stillMissing) remainingSingles.push(item);
             else summary.coveredByBundles.push({ offerId: item.offerId, label: item.label });

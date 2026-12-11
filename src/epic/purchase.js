@@ -3,7 +3,7 @@
 const config = require('../config');
 const { request, HttpError } = require('../http');
 const { sleep } = require('../util');
-const { logger, errorInfo } = require('../logger');
+const { logger } = require('../logger');
 
 class PurchaseResultError extends Error {
   constructor(message, options = {}) {
@@ -20,7 +20,14 @@ class PurchaseResultError extends Error {
 function classifyEpicError(code, message) {
   const text = `${code || ''} ${message || ''}`.toLowerCase();
 
-  if (text.includes('already') && (text.includes('own') || text.includes('entitle'))) return 'owned';
+  if (
+    (text.includes('already') && (text.includes('own') || text.includes('entitle'))) ||
+    text.includes('exceeding the limit') ||
+    text.includes('limit of 0') ||
+    (text.includes('purchase_not_allowed') && text.includes('limit'))
+  ) {
+    return 'owned';
+  }
   if (
     text.includes('offer_not_found') ||
     text.includes('no longer available') ||
@@ -217,7 +224,8 @@ async function claimOffer({
           const wait = retryDelayMs(err, attempt);
           attempt += 1;
           logger.warn(
-            `Purchase retry ${attempt}/${maxRetries} for ${item.label} in ${wait}ms (${errorInfo(err).message})`
+            `Purchase retry ${attempt}/${maxRetries} in ${wait}ms ` +
+              `(${err.status || err.classification || 'purchase error'}).`
           );
           if (onRetry) onRetry({ attempt, reason: err.classification, error: err, waitMs: wait });
           await sleepFn(wait);
@@ -227,7 +235,8 @@ async function claimOffer({
         const wait = retryDelayMs(err, attempt);
         attempt += 1;
         logger.warn(
-          `Purchase network retry ${attempt}/${maxRetries} for ${item.label} in ${wait}ms (${err.message})`
+          `Purchase network retry ${attempt}/${maxRetries} in ${wait}ms ` +
+            `(${err.status || err.code || 'network error'}).`
         );
         if (onRetry) onRetry({ attempt, reason: 'network', error: err, waitMs: wait });
         await sleepFn(wait);

@@ -34,8 +34,16 @@ function cleanPayload(payload) {
   return cleaned;
 }
 
-// DM the owner first, then fall back to SUMMARY_CHANNEL_ID.
-async function deliverPayload({ client, config, payload }) {
+// DM the account's Discord owner. The shared summary channel is only a
+// fallback for the bot owner; another user's Epic details must never be posted
+// where the bot owner can read them.
+async function deliverPayload({
+  client,
+  config,
+  payload,
+  recipientId = config.discord.ownerId,
+  allowChannelFallback = recipientId === config.discord.ownerId
+}) {
   const ready = await waitForReady(client, 60000);
   if (!ready) {
     return { sent: false, via: null, error: 'Discord client is not ready.' };
@@ -45,15 +53,15 @@ async function deliverPayload({ client, config, payload }) {
   let lastError = null;
 
   try {
-    const owner = await client.users.fetch(config.discord.ownerId);
-    await owner.send(cleaned);
+    const user = await client.users.fetch(recipientId);
+    await user.send(cleaned);
     return { sent: true, via: 'dm' };
   } catch (err) {
     lastError = err;
-    logger.warn('Could not DM the owner', errorInfo(err));
+    logger.warn('Could not DM the Discord user', errorInfo(err));
   }
 
-  if (config.discord.summaryChannelId) {
+  if (allowChannelFallback && config.discord.summaryChannelId) {
     try {
       const channel = await client.channels.fetch(config.discord.summaryChannelId);
       if (!channel || typeof channel.isTextBased !== 'function' || !channel.isTextBased()) {
@@ -74,11 +82,20 @@ async function deliverPayload({ client, config, payload }) {
   };
 }
 
-async function notifyError({ client, config, title, message }) {
+async function notifyError({
+  client,
+  config,
+  title,
+  message,
+  recipientId = config.discord.ownerId,
+  allowChannelFallback = recipientId === config.discord.ownerId
+}) {
   return deliverPayload({
     client,
     config,
-    payload: { embeds: [buildErrorEmbed(title, message)] }
+    payload: { embeds: [buildErrorEmbed(title, message)] },
+    recipientId,
+    allowChannelFallback
   });
 }
 

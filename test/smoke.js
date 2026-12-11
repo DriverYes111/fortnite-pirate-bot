@@ -5,6 +5,7 @@
 
 const assert = require('node:assert');
 const crypto = require('node:crypto');
+const { Collection } = require('discord.js');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -31,6 +32,18 @@ const {
   buildLoginEmbed
 } = require(path.join(SRC, 'discord', 'embeds'));
 const { createWebServer } = require(path.join(SRC, 'web', 'server'));
+const {
+  generateKey,
+  encodeKey,
+  parseKey,
+  deriveOwnerKey,
+  encryptRecord,
+  decryptEnvelope,
+  vaultMessageContent,
+  parseVaultMessage
+} = require(path.join(SRC, 'vault'));
+const { AccountManager } = require(path.join(SRC, 'accounts'));
+const { commandData } = require(path.join(SRC, 'discord', 'commands'));
 
 function testSecrets() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pirate-bot-test-'));
@@ -55,6 +68,181 @@ function testSecrets() {
   assert.strictEqual(store.exists(), false);
 
   fs.rmSync(dir, { recursive: true, force: true });
+}
+
+function testVault() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pirate-vault-test-'));
+  const file = path.join(dir, 'accounts', '123456789012345678.json');
+  const key = generateKey();
+  const record = {
+    accountId: 'a'.repeat(32),
+    deviceId: 'b'.repeat(32),
+    secret: 'c'.repeat(32),
+    clientId: 'ec684b8c687f479fadea3cb2ad83f5c6',
+    displayName: 'Vault Test',
+    linkedAt: new Date().toISOString()
+  };
+
+  assert.strictEqual(parseKey(encodeKey(key)).length, 32);
+  assert.strictEqual(parseKey(key.toString('hex')).length, 32);
+  assert.throws(() => parseKey('not-a-key'));
+
+  const envelope = encryptRecord(record, key);
+  assert.deepStrictEqual(decryptEnvelope(envelope, key), record);
+  assert.throws(() => decryptEnvelope(envelope, generateKey()));
+
+  const { UserVault } = require(path.join(SRC, 'vault'));
+  const vault = new UserVault({ filePath: file, discordId: '123456789012345678', key });
+  vault.save(record);
+  assert.deepStrictEqual(vault.load(), record);
+
+  const message = vaultMessageContent('123456789012345678', envelope);
+  assert.strictEqual(parseVaultMessage(message, '123456789012345678').v, 2);
+  assert.strictEqual(parseVaultMessage(message, '999999999999999999'), null);
+
+  vault.lock();
+  assert.throws(() => vault.load());
+  assert.throws(() => vault.save(record));
+  vault.unlock(key);
+  assert.deepStrictEqual(vault.load(), record);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+async function testAccounts() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pirate-accounts-test-'));
+  const masterKey = crypto.randomBytes(32);
+  const ownerId = '111111111111111111';
+  const otherId = '222222222222222222';
+  const config = {
+    dataDir: dir,
+    secretsFile: path.join(dir, 'secrets.json'),
+    masterKey,
+    discord: { ownerId, authorizedIds: [ownerId, otherId] },
+    claim: { lockedReminderHours: 6 }
+  };
+  const record = {
+    accountId: 'a'.repeat(32),
+    deviceId: 'b'.repeat(32),
+    secret: 'c'.repeat(32),
+    clientId: 'ec684b8c687f479fadea3cb2ad83f5c6',
+    displayName: 'Legacy Owner',
+    linkedAt: new Date().toISOString()
+  };
+
+  // Simulate the existing single-account install: migrate it into the owner
+  // vault without an Epic or Discord network call.
+  const legacy = new SecretsStore(config.secretsFile, masterKey);
+  legacy.save(record);
+
+  const accounts = new AccountManager({
+    client: { isReady: () => false },
+    config,
+    state: {}
+  });
+
+  assert.strictEqual(accounts.isAuthorized(ownerId), true);
+  assert.strictEqual(accounts.isAuthorized(otherId), true);
+  assert.strictEqual(accounts.isAuthorized('333333333333333333'), false);
+
+  await accounts.initializeLocal();
+  assert.strictEqual(accounts.isLinked(ownerId), true);
+  assert.strictEqual(accounts.isLinked(otherId), false);
+  assert.strictEqual(accounts.isUnlocked(ownerId), true);
+  assert.strictEqual(accounts.getAccountSummary(ownerId).displayName, 'Legacy Owner');
+
+  accounts.lock(ownerId);
+  assert.strictEqual(accounts.isUnlocked(ownerId), false);
+  assert.strictEqual(accounts.getAccountSummary(ownerId).displayName, null);
+  await assert.rejects(() => accounts.unlock(ownerId, encodeKey(generateKey())));
+
+  const result = await accounts.unlock(ownerId, encodeKey(deriveOwnerKey(masterKey)));
+  assert.strictEqual(result.summary.displayName, 'Legacy Owner');
+  assert.strictEqual(accounts.isUnlocked(ownerId), true);
+
+  accounts.lock(ownerId);
+  await accounts.deleteLocked(ownerId);
+  assert.strictEqual(accounts.isLinked(ownerId), false);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+async function testDiscordRestore() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pirate-restore-test-'));
+  const masterKey = crypto.randomBytes(32);
+  const ownerId = '444444444444444444';
+  const config = {
+    dataDir: dir,
+    secretsFile: path.join(dir, 'secrets.json'),
+    masterKey,
+    discord: { ownerId, authorizedIds: [ownerId] },
+    claim: { lockedReminderHours: 6 }
+  };
+  const ownerKey = deriveOwnerKey(masterKey);
+  const stale = {
+    accountId: 'a'.repeat(32),
+    deviceId: 'b'.repeat(32),
+    secret: 'c'.repeat(32),
+    clientId: 'ec684b8c687f479fadea3cb2ad83f5c6',
+    displayName: 'Stale Local',
+    linkedAt: new Date().toISOString()
+  };
+  const fresh = {
+    ...stale,
+    displayName: 'Fresh DM Backup',
+    linkedAt: new Date().toISOString()
+  };
+
+  const { UserVault } = require(path.join(SRC, 'vault'));
+  const local = new UserVault({
+    filePath: path.join(dir, 'accounts', `${ownerId}.json`),
+    discordId: ownerId,
+    key: ownerKey
+  });
+  local.save(stale);
+
+  const envelope = encryptRecord(fresh, ownerKey);
+  const message = {
+    id: '900000000000000001',
+    content: vaultMessageContent(ownerId, envelope)
+  };
+  const dm = {
+    messages: {
+      fetch: async () => new Collection([[message.id, message]])
+    }
+  };
+  const client = {
+    isReady: () => true,
+    users: {
+      fetch: async () => ({ createDM: async () => dm })
+    }
+  };
+
+  const accounts = new AccountManager({ client, config, state: {} });
+  await accounts.initializeLocal();
+  assert.strictEqual(accounts.getAccountSummary(ownerId).displayName, 'Stale Local');
+
+  await accounts.restoreFromDiscord();
+  assert.strictEqual(accounts.isUnlocked(ownerId), true);
+  assert.strictEqual(accounts.getAccountSummary(ownerId).displayName, 'Fresh DM Backup');
+
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+function testCommands() {
+  const names = commandData.map((command) => command.toJSON().name);
+  for (const name of [
+    'help',
+    'login',
+    'unlock',
+    'lock',
+    'logout',
+    'accounts',
+    'shopcheck',
+    'claimall'
+  ]) {
+    assert.ok(names.includes(name), `missing /${name}`);
+  }
 }
 
 function sampleOffer(id, finalPrice, regularPrice, templateIds) {
@@ -218,6 +406,17 @@ function testErrorsAndAuthCode() {
   );
   assert.strictEqual(classifyEpicError('', 'not enough MTX'), 'unsafe');
   assert.strictEqual(classifyEpicError('', 'too many requests'), 'rate_limit');
+  // Bundle singles are attempted after the bundle is claimed; Epic reports the
+  // already-granted item as purchase_not_allowed with an "exceeding the limit
+  // of 0" message. That is already owned, not a real failure.
+  assert.strictEqual(
+    classifyEpicError(
+      'errors.com.epicgames.modules.gamesubcatalog.purchase_not_allowed',
+      'Could not purchase catalog offer [VIRTUAL]1 x Posty’s Claymore for 800 MtxCurrency, ' +
+        'item AthenaPickaxe:pickaxe_hotranchpit x 1 (exceeding the limit of 0)'
+    ),
+    'owned'
+  );
 
   assert.strictEqual(extractAuthorizationCode('{"authorizationCode":"abc12345"}'), 'abc12345');
   assert.strictEqual(
@@ -323,12 +522,14 @@ function testHealthServer() {
   const config = {
     claim: {
       autoClaimEnabled: true,
-      cronSchedule: '0 0 * * *',
-      timezone: 'UTC'
+      cronSchedule: '1,11,21,31,41,51 * * * *',
+      timezone: 'UTC',
+      intervalMinutes: 10
     }
   };
   const state = {
     nextCronAt: null,
+    nextClaimAt: null,
     lastClaimAt: null,
     lastClaim: null,
     lastCronAt: null,
@@ -338,8 +539,14 @@ function testHealthServer() {
   const app = createWebServer({
     config,
     state,
-    claimRunner: { isRunning: () => false },
-    tokenManager: { isLinked: () => false },
+    accounts: {
+      getHealthSummary: () => ({
+        authorized: 3,
+        linked: 1,
+        unlocked: 1,
+        claiming: false
+      })
+    },
     client: { isReady: () => false }
   });
 
@@ -352,8 +559,14 @@ function testHealthServer() {
 
         assert.strictEqual(response.status, 200);
         assert.strictEqual(body.status, 'ok');
-        assert.strictEqual(body.linked, false);
+        assert.strictEqual(body.linked, true);
         assert.strictEqual(body.discord, 'starting');
+        assert.deepStrictEqual(body.accounts, {
+          authorized: 3,
+          linked: 1,
+          unlocked: 1
+        });
+        assert.strictEqual(body.claimCycle.everyMinutes, 10);
 
         server.close(resolve);
       } catch (err) {
@@ -366,6 +579,10 @@ function testHealthServer() {
 
 async function main() {
   testSecrets();
+  testVault();
+  await testAccounts();
+  await testDiscordRestore();
+  testCommands();
   testCatalog();
   testErrorsAndAuthCode();
   testEmbeds();

@@ -10,10 +10,8 @@ loadEnvFromBase64();
 
 const config = require('./config');
 const { logger, errorInfo } = require('./logger');
-const { SecretsStore } = require('./secrets');
-const { TokenManager } = require('./epic/auth');
-const { ClaimRunner } = require('./claim/runner');
-const { startDailyJob, executeClaim } = require('./claim/daily');
+const { AccountManager } = require('./accounts');
+const { startClaimScheduler } = require('./claim/scheduler');
 const { attachHandlers } = require('./discord/handlers');
 const { registerCommands } = require('./discord/commands');
 const { createWebServer } = require('./web/server');
@@ -21,8 +19,9 @@ const { buildOnlineEmbed } = require('./discord/embeds');
 const { deliverPayload } = require('./discord/notify');
 const { loadRuntime, saveRuntime } = require('./runtime');
 
-// Render's filesystem is ephemeral. Recreate the encrypted device auth from
-// the environment before the token manager is constructed.
+// Render's filesystem is ephemeral. Recreate the legacy encrypted device auth
+// so the owner's account can be migrated into a per-user vault. The DM backup
+// is authoritative after that.
 materializeSecrets(config.dataDir, config.secretsFile);
 
 const runtime = loadRuntime(config.dataDir);
@@ -32,30 +31,21 @@ const state = {
   startedAt: new Date().toISOString(),
   lastClaimAt: runtime.lastClaimAt || null,
   lastClaim: null,
-  lastCronAt: null,
-  lastCronStatus: null,
-  nextCronAt: null,
+  lastCronAt: runtime.lastCycleAt || null,
+  lastCronStatus: runtime.lastClaimStatus || null,
+  lastCycleAt: runtime.lastCycleAt || null,
+  nextCronAt: runtime.nextClaimAt || null,
+  nextClaimAt: runtime.nextClaimAt || null,
   lastError: null,
   persist: (patch) => saveRuntime(config.dataDir, patch)
 };
 
-const secretsStore = new SecretsStore(config.secretsFile, config.masterKey);
-const tokenManager = new TokenManager(secretsStore);
-const claimRunner = new ClaimRunner({ tokenManager });
-
-// If the PC was off during the shop reset, the cron never fired. Run a
-// catch-up claim after startup when the last claim is more than 6 hours old.
-const CATCH_UP_AFTER_MS = 6 * 60 * 60 * 1000;
-const lastClaimMs = state.lastClaimAt ? new Date(state.lastClaimAt).getTime() : 0;
-const catchUp =
-  config.claim.autoClaimEnabled &&
-  tokenManager.isLinked() &&
-  (!lastClaimMs || Date.now() - lastClaimMs > CATCH_UP_AFTER_MS);
-
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
-attachHandlers(client, { client, config, tokenManager, claimRunner, state });
+const accounts = new AccountManager({ client, config, state });
 
-const app = createWebServer({ config, state, claimRunner, tokenManager, client });
+attachHandlers(client, { client, config, accounts, state });
+
+const app = createWebServer({ config, state, accounts, client });
 const server = app.listen(config.port, '0.0.0.0', () => {
   logger.info(`Health server listening on 0.0.0.0:${config.port} (GET /health).`);
 });
@@ -82,11 +72,10 @@ function startRenderKeepAlive() {
 
 startRenderKeepAlive();
 
-// Schedule immediately: the daily run should not depend on Discord being ready.
-// Notifications wait for the client when needed.
-startDailyJob({ client, config, state, claimRunner, tokenManager });
+let scheduler = null;
+let startupNoticeSent = false;
 
-client.once(Events.ClientReady, async (readyClient) => {
+async function onReady(readyClient) {
   logger.info(`Discord bot ready as ${readyClient.user.tag}.`);
 
   try {
@@ -99,48 +88,85 @@ client.once(Events.ClientReady, async (readyClient) => {
     logger.error('Failed to register slash commands', errorInfo(err));
   }
 
-  // Tell the owner the bot is back. Throttled so a crash loop cannot spam.
+  // Restore encrypted vaults from each user's DM backup, auto-unlock the
+  // owner's MASTER_KEY-derived vault, and send locked reminders.
+  try {
+    await accounts.initialize();
+  } catch (err) {
+    logger.error('Account initialization failed; continuing with local vaults', errorInfo(err));
+  }
+
+  const health = accounts.getHealthSummary();
+  const intervalMs = config.claim.intervalMinutes * 60 * 1000;
+  const lastActivityMs = new Date(
+    state.lastCycleAt || state.lastClaimAt || 0
+  ).getTime();
+  const catchUp =
+    config.claim.autoClaimEnabled &&
+    health.unlocked > 0 &&
+    (!lastActivityMs || Date.now() - lastActivityMs > 5 * 60 * 1000);
+
+  // Start the 10-minute cycle once Discord and the vaults are ready. Claims for
+  // locked accounts are skipped; the scheduler never touches other users' keys.
+  if (!scheduler) {
+    scheduler = startClaimScheduler({ accounts, config, state });
+
+    if (catchUp && scheduler?.runNow) {
+      logger.info('Startup claim catch-up scheduled after the last cycle gap.');
+      setTimeout(() => {
+        scheduler
+          .runNow('startup')
+          .catch((err) => logger.error('Startup claim cycle failed', errorInfo(err)));
+      }, config.claim.startupClaimDelayMs).unref();
+    }
+  } else if (scheduler.runNow && catchUp) {
+    setTimeout(() => {
+      scheduler
+        .runNow('startup')
+        .catch((err) => logger.error('Startup claim cycle failed', errorInfo(err)));
+    }, config.claim.startupClaimDelayMs).unref();
+  }
+
+  state.nextCronAt = new Date(Date.now() + intervalMs).toISOString();
+  state.nextClaimAt = state.nextCronAt;
+
+  if (startupNoticeSent) return;
+
   const noticeAge = runtime.lastStartupNoticeAt
     ? Date.now() - new Date(runtime.lastStartupNoticeAt).getTime()
     : Infinity;
-  if (noticeAge > 15 * 60 * 1000) {
-    runtime.lastStartupNoticeAt = new Date().toISOString();
-    saveRuntime(config.dataDir, { lastStartupNoticeAt: runtime.lastStartupNoticeAt });
+  if (noticeAge <= 15 * 60 * 1000) return;
 
-    deliverPayload({
-      client,
-      config,
-      payload: {
-        embeds: [
-          buildOnlineEmbed({
-            linked: tokenManager.isLinked(),
-            nextCronAt: state.nextCronAt,
-            lastClaimAt: state.lastClaimAt,
-            restarts,
-            catchUp
-          })
-        ]
-      }
+  startupNoticeSent = true;
+  runtime.lastStartupNoticeAt = new Date().toISOString();
+  saveRuntime(config.dataDir, { lastStartupNoticeAt: runtime.lastStartupNoticeAt });
+
+  deliverPayload({
+    client,
+    config,
+    payload: {
+      embeds: [
+        buildOnlineEmbed({
+          linkedCount: health.linked,
+          unlockedCount: health.unlocked,
+          authorizedCount: health.authorized,
+          nextClaimAt: state.nextClaimAt,
+          lastClaimAt: state.lastClaimAt,
+          restarts,
+          catchUp
+        })
+      ]
+    }
+  })
+    .then((delivery) => {
+      if (!delivery.sent) logger.warn(`Startup DM not delivered: ${delivery.error}`);
+      else logger.info(`Startup notification delivered via ${delivery.via}.`);
     })
-      .then((delivery) => {
-        if (!delivery.sent) logger.warn(`Startup DM not delivered: ${delivery.error}`);
-        else logger.info(`Startup notification delivered via ${delivery.via}.`);
-      })
-      .catch((err) => logger.warn('Startup DM failed', errorInfo(err)));
-  }
+    .catch((err) => logger.warn('Startup DM failed', errorInfo(err)));
+}
 
-  if (catchUp) {
-    logger.info('Startup catch-up claim scheduled (last claim is older than 6 hours).');
-    executeClaim({
-      client,
-      config,
-      state,
-      claimRunner,
-      tokenManager,
-      source: 'startup',
-      initialDelayMs: 15000
-    }).catch((err) => logger.error('Startup catch-up claim failed', errorInfo(err)));
-  }
+client.once(Events.ClientReady, (readyClient) => {
+  onReady(readyClient).catch((err) => logger.error('Discord ready handler failed', errorInfo(err)));
 });
 
 client.on(Events.Error, (err) => logger.error('Discord client error', errorInfo(err)));
@@ -152,6 +178,18 @@ async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info(`Shutting down (${signal})...`);
+
+  try {
+    if (scheduler?.task) scheduler.task.stop();
+  } catch {
+    // The scheduler may not be running.
+  }
+
+  try {
+    accounts.shutdown();
+  } catch (err) {
+    logger.warn('Account shutdown error', errorInfo(err));
+  }
 
   try {
     await client.destroy();
