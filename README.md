@@ -366,15 +366,15 @@ For HTTPS, put Caddy or nginx in front of port 3000 and point a domain at the VM
 The live bot runs on Render's free tier at **https://fortnite-pirate-bot.onrender.com**, configured by `render.yaml`.
 
 - Build command `npm ci`; start command `node src/index.js`; health check `/health`; plan `free`.
-- `BOT_ENV_B64` holds a base64 copy of `.env` (never committed).
-- `EPIC_SECRETS_B64` is **legacy only**: it can seed the owner's original single-account `data/secrets.json` on the first boot so that account can be migrated into the owner vault. Once the owner vault and its DM backup exist, remove `EPIC_SECRETS_B64` from Render. Otherwise a stale legacy account is recreated after every deploy (the DM backup still wins, but the stale copy is unnecessary risk).
+- `BOT_ENV_B64` holds a base64 copy of `.env` (never committed). That is the only required secret.
+- The old `EPIC_SECRETS_B64` single-account seed has been removed from Render and GitHub. Older hosts that still have `data/secrets.json` migrate it into the owner vault once; after that, the DM backup is authoritative.
 - Each user's encrypted vault is backed up to their own DMs. `src/accounts.js` restores the newest DM backup at startup, so Render's ephemeral disk does not require re-login. The owner auto-unlocks from `MASTER_KEY`; other users run `/unlock`.
 - `src/index.js` pings `RENDER_EXTERNAL_URL/health` every 10 minutes. This inbound request prevents the free tier's 15-minute spin-down.
 - Pushing to `main` triggers `.github/workflows/deploy.yml`, which calls Render's deploy API. You can also deploy manually from the Render dashboard.
 
 **Render caveats:** the free plan provides 750 instance hours per month, enough for one always-on service. Render may still restart or suspend a free service; the conditional GitHub Actions fallback below covers a daily claim if the service is unhealthy. The repository is public because Render fetches public repos without a GitHub App installation; it contains no tokens, `.env`, Discord IDs, or Epic secrets.
 
-**Account and key changes on Render:** you no longer need to update `EPIC_SECRETS_B64` after `/login` or `/logout`. A successful link immediately writes the encrypted DM backup. After a deploy, every non-owner user must run `/unlock`; the bot sends a reminder and pauses only that user's claims. The owner's vault auto-unlocks unless the owner chose a custom recovery key. If a user deletes their DM backup and Render has no local vault, that user must run `/login force:true` again.
+**Account and key changes on Render:** a successful link immediately writes the encrypted DM backup. After a deploy, every non-owner user must run `/unlock`; the bot sends a reminder and pauses only that user's claims. The owner's vault auto-unlocks unless the owner chose a custom recovery key. If a user deletes their DM backup and Render has no local vault, that user must run `/login force:true` again.
 
 ### Option C — Railway
 
@@ -428,9 +428,9 @@ Stopping the task also stops the bot process. Starting it brings the bot back in
 
 ### Option E — GitHub Actions (free scheduled fallback)
 
-The repo includes `.github/workflows/daily-claim.yml`. At **01:05 UTC** it first checks `https://fortnite-pirate-bot.onrender.com/health`. If Render reports `"discord":"ready"`, the fallback skips, so it cannot duplicate the 10-minute loop's purchases. If Render is unhealthy, GitHub runs one owner claim, restores the owner vault from its DM backup (or migrates the legacy secrets on first run), and DMs the summary. This is a scheduled claimer, not a live Discord gateway: slash commands only respond while the Render/PC bot is running.
+The repo includes `.github/workflows/daily-claim.yml`. At **01:05 UTC** it first checks `https://fortnite-pirate-bot.onrender.com/health`. If Render reports `"discord":"ready"`, the fallback skips, so it cannot duplicate the 10-minute loop's purchases. If Render is unhealthy, GitHub runs one owner claim, restores the owner vault from its DM backup, and DMs the summary. This is a scheduled claimer, not a live Discord gateway: slash commands only respond while the Render/PC bot is running.
 
-- Secrets: `BOT_ENV_B64`; `EPIC_SECRETS_B64` is optional legacy seed material.
+- Secrets: `BOT_ENV_B64` only.
 - Run manually: **Actions → Fallback Pirate Shop claim → Run workflow**.
 - The repository is public so Render can fetch it without a GitHub App; no secrets are committed, and Actions secrets remain encrypted.
 - GitHub may delay scheduled runs by a few minutes during busy periods.
@@ -455,11 +455,11 @@ The bot exposes only `GET /health` and `GET /`. No secrets are returned.
 | DM vault message | The same ciphertext, in that user's DMs | **Do not delete** |
 | Recovery key | The 256-bit key shown once by `/login` | **User only** — password manager |
 | `MASTER_KEY` | Derives the owner's vault key only | **Yes, securely** |
-| `data/secrets.json` | Legacy owner-only encrypted device auth | Optional migration source |
+| `data/secrets.json` | Legacy single-account file from older installs | Migrated once, then unused |
 | `.env` | Discord token, Epic client config, settings | **Yes, securely** |
 
 - A non-owner user's vault cannot be decrypted by the owner, `MASTER_KEY`, the repo, or the bot's disk. Only that user's recovery key can decrypt it.
-- The owner should keep `MASTER_KEY` and their recovery key safe. Losing both means the owner must `/login force:true`.
+- The owner should keep `MASTER_KEY` safe. The migrated owner vault uses a key derived from it and auto-unlocks, so no separate owner recovery key is shown; if `MASTER_KEY` is lost, the owner must `/login force:true`.
 - On a host with an ephemeral disk (Render), the DM backup is what survives a deploy. Users must not delete it.
 - If you move hosts, set the same `MASTER_KEY`; each user's vault is restored from their DM backup on startup. Do not copy ciphertext without the matching recovery key.
 - `/logout` revokes the device auth at Epic (best effort) and deletes both the local vault and the DM backup.
@@ -486,7 +486,7 @@ The bot exposes only `GET /health` and `GET /`. No secrets are returned.
 | `Unknown interaction` / 10062 | The interaction expired (15-minute limit). The run still finishes and the summary is DM'd. |
 | `EADDRINUSE` | Another process is using `PORT`. Change `PORT` or stop the other process. |
 | Render lost the login after restart | The bot restores the newest encrypted DM backup. The owner auto-unlocks via `MASTER_KEY`; other users run `/unlock`. If both the DM backup and local vault are gone, run `/login force:true`. |
-| Legacy account returns on Render | Remove `EPIC_SECRETS_B64` from the Render environment after the owner's vault/DM backup exists. The DM backup already wins at startup, but the stale seed is no longer needed. |
+| Legacy account appears after a restore | Only an older host that still has `data/secrets.json` can do this. Delete that file after the owner vault and DM backup exist. Render no longer has an `EPIC_SECRETS_B64` seed. |
 | V-Bucks wallet dropped | The bot warns loudly. Check the account immediately and review the logs. Purchases are only sent with `finalPrice: 0` and `expectedTotalPrice: 0`. |
 
 Logs go to stdout/stderr. On systemd:

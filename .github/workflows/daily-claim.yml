@@ -63,17 +63,12 @@ jobs:
         if: steps.cloud.outputs.healthy != 'true'
         env:
           BOT_ENV_B64: ${{ secrets.BOT_ENV_B64 }}
-          EPIC_SECRETS_B64: ${{ secrets.EPIC_SECRETS_B64 }}
         run: |
           set -euo pipefail
           test -n "$BOT_ENV_B64"
           mkdir -p data
           printf '%s' "$BOT_ENV_B64" | base64 -d > .env
-          if [ -n "${EPIC_SECRETS_B64:-}" ]; then
-            printf '%s' "$EPIC_SECRETS_B64" | base64 -d > data/secrets.json
-          fi
           chmod 600 .env
-          [ ! -f data/secrets.json ] || chmod 600 data/secrets.json
 
       - name: Run one claim
         if: steps.cloud.outputs.healthy != 'true'
@@ -83,4 +78,4 @@ jobs:
 
       - name: Remove secrets
         if: always()
-        run: rm -f .env data/secrets.json data/runtime.json
+        run: rm -f .env data/runtime.json
