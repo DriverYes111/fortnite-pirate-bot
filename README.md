@@ -21,7 +21,7 @@ A private Discord bot for a small allowlist of people and **their own Epic Games
 
 Automatic claiming:
 
-- Runs a **full check every 10 minutes** (at :01, :11, :21, :31, :41, :51 UTC), plus a catch-up cycle after a restart.
+- Runs a **full check every 10 minutes** (at :01, :11, :21, :31, :41, :51 UTC), plus a catch-up cycle after a restart and an immediate check after `/login` or `/unlock`.
 - Filters strictly for `prices[0].currencyType === "MtxCurrency"` and `finalPrice === 0`, except while Pirate Shop Access makes eligible Item Shop cosmetics free; those still use `expectedTotalPrice: 0`.
 - Claims bundles first, tracks their grants locally, then refreshes ownership before claiming singles.
 - Waits 1.5–2 seconds between purchases.

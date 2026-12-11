@@ -405,6 +405,19 @@ function testCatalog() {
   );
   assert.strictEqual(detectPirateStatus({ items: [] }, paidOnly).active, false);
 
+  // Owning an unused token is not the same as having an active entitlement.
+  // The bot must report the token but never claim or activate it by itself.
+  const ownedInactive = detectPirateStatus(
+    {
+      items: {
+        token: { templateId: 'Token:delilahshoptoken2027', quantity: 1, attributes: {} }
+      }
+    },
+    paidOnly
+  );
+  assert.strictEqual(ownedInactive.tokenOwned, true);
+  assert.strictEqual(ownedInactive.active, false);
+
   // While the token is active, the game catalog still shows regular prices.
   // The common_core purchase override is authoritative and makes Item Shop
   // cosmetics free at purchase time.
@@ -576,6 +589,24 @@ function testEmbeds() {
   assert.ok(loginEmbed.data.title.includes('Link'));
 }
 
+function testNoTokenActivation() {
+  const files = [
+    'src/accounts.js',
+    'src/claim/runner.js',
+    'src/epic/catalog.js',
+    'src/epic/profiles.js',
+    'src/epic/purchase.js'
+  ];
+
+  for (const file of files) {
+    const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    assert.ok(
+      !/ActivateDelilahShopToken|activateDelilahShopToken/i.test(source),
+      `${file} must never activate the Pirate Shop token`
+    );
+  }
+}
+
 function testHealthServer() {
   const config = {
     claim: {
@@ -643,6 +674,7 @@ async function main() {
   await testColdRestore();
   testCommands();
   testCatalog();
+  testNoTokenActivation();
   testErrorsAndAuthCode();
   testEmbeds();
   await testHealthServer();

@@ -546,8 +546,8 @@ function buildHelpEmbed() {
       field(
         'Automatic claims',
         [
-          'Every 10 minutes, bundles first, then singles. Each purchase uses `expectedTotalPrice: 0`.',
-          'Only `MtxCurrency` offers that are actually free are attempted. The V-Bucks balance is checked before and after.',
+          'Every linked, unlocked account is checked every 10 minutes, and immediately after `/login` or `/unlock`. Bundles first, then singles.',
+          'Each purchase uses `expectedTotalPrice: 0`; only `MtxCurrency` offers that are actually free are attempted. The V-Bucks balance is checked before and after.',
           'The token is never activated automatically. Activate it in-game under **Item Shop → Plunder the Item Shop**.'
         ].join('\n')
       ),

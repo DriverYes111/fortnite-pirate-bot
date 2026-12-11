@@ -69,6 +69,18 @@ async function edit(interaction, payload) {
   }
 }
 
+// Check the account almost immediately after linking/unlocking instead of
+// waiting for the next 10-minute tick. The runner tolerates being called while
+// the scheduled cycle is active.
+function scheduleAccountCheck(accounts, discordId, source) {
+  const timer = setTimeout(() => {
+    accounts.runAccountCheck(discordId, { source }).catch((err) => {
+      logger.warn('Post-vault account check failed', errorInfo(err));
+    });
+  }, 2000);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
 async function requireAuthorized(interaction, accounts) {
   if (accounts.isAuthorized(interaction.user.id)) return true;
   await replyEphemeral(interaction, {
@@ -236,6 +248,7 @@ async function handleLogin(interaction, deps) {
       keyText: recoveryKey || null,
       force
     });
+    scheduleAccountCheck(accounts, discordId, 'link');
     await edit(
       interaction,
       loginSuccessPayload(result, { isOwner: discordId === config.discord.ownerId })
@@ -285,6 +298,7 @@ async function handleUnlock(interaction, deps) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
     const result = await accounts.unlock(discordId, key);
+    scheduleAccountCheck(accounts, discordId, 'unlock');
     await edit(interaction, {
       embeds: [
         new EmbedBuilder()
@@ -698,6 +712,7 @@ async function handleModal(interaction, deps) {
         keyText: recoveryKey.trim() || null,
         force
       });
+      scheduleAccountCheck(accounts, discordId, 'link');
       await edit(
         interaction,
         loginSuccessPayload(result, { isOwner: discordId === config.discord.ownerId })
@@ -716,6 +731,7 @@ async function handleModal(interaction, deps) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
       const result = await accounts.unlock(discordId, key);
+      scheduleAccountCheck(accounts, discordId, 'unlock');
       await edit(interaction, {
         embeds: [
           new EmbedBuilder()

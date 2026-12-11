@@ -687,43 +687,69 @@ class AccountManager {
     return this.cycle;
   }
 
-  async _runClaimCycle({ source, force }) {
-    const summaries = [];
+  // Run one account's token check + claim pass outside the global cycle. Used
+  // for an immediate check after /login or /unlock. The per-account runner
+  // still guards against overlapping with the scheduled cycle.
+  async runAccountCheck(discordId, { source = 'manual', force = false } = {}) {
+    if (this.config.claim.autoClaimEnabled === false) {
+      return { skipped: true, reason: 'auto_claim_disabled' };
+    }
 
-    for (const entry of this.entries.values()) {
-      if (!entry.linked) continue;
+    let entry;
+    try {
+      entry = this.entry(discordId);
+    } catch (err) {
+      return { skipped: true, reason: 'unauthorized', error: err.message };
+    }
 
-      if (!this.isUnlocked(entry.discordId)) {
-        await this._notifyLocked(entry);
-        summaries.push({ discordId: entry.discordId, skipped: 'locked' });
-        continue;
-      }
+    try {
+      return await this._runForEntry(entry, { source, force });
+    } catch (err) {
+      logger.error('Immediate account check crashed', errorInfo(err));
+      return { discordId: entry.discordId, error: err.message };
+    }
+  }
 
-      if (entry.claimRunner.isRunning()) {
-        logger.warn('Skipped a scheduled claim because that account is already claiming.');
-        summaries.push({ discordId: entry.discordId, skipped: 'busy' });
-        continue;
-      }
+  async _runForEntry(entry, { source, force }) {
+    if (!entry.linked) {
+      return { discordId: entry.discordId, skipped: 'unlinked' };
+    }
 
-      let result;
+    if (!this.isUnlocked(entry.discordId)) {
       try {
-        result = await entry.claimRunner.run({ source });
+        await this._notifyLocked(entry);
       } catch (err) {
-        logger.error('Scheduled claim crashed', errorInfo(err));
-        summaries.push({ discordId: entry.discordId, error: err.message });
-        continue;
+        logger.warn('Could not send a vault-locked reminder', { error: err.message });
       }
+      return { discordId: entry.discordId, skipped: 'locked' };
+    }
 
-      if (!result.started) {
-        summaries.push({ discordId: entry.discordId, skipped: result.reason || 'busy' });
-        continue;
-      }
+    if (entry.claimRunner.isRunning()) {
+      logger.warn('Skipped a claim because that account is already claiming.');
+      return { discordId: entry.discordId, skipped: 'busy' };
+    }
 
-      const summary = result.summary;
+    let result;
+    try {
+      result = await entry.claimRunner.run({ source });
+    } catch (err) {
+      logger.error('Claim run crashed', errorInfo(err));
+      return { discordId: entry.discordId, error: err.message };
+    }
+
+    if (!result.started) {
+      return { discordId: entry.discordId, skipped: result.reason || 'busy' };
+    }
+
+    const summary = result.summary;
+    try {
       recordRun(this.state, summary, entry.discordId);
-      summaries.push({ discordId: entry.discordId, summary });
+    } catch (err) {
+      logger.warn('Could not record a claim run', { error: err.message });
+    }
 
-      if (this._shouldNotify(entry, summary, force)) {
+    if (this._shouldNotify(entry, summary, force)) {
+      try {
         const delivery = await deliverPayload({
           client: this.client,
           config: this.config,
@@ -735,9 +761,33 @@ class AccountManager {
         if (!delivery.sent) {
           logger.warn('Claim summary delivery failed', { error: delivery.error });
         }
+      } catch (err) {
+        logger.warn('Claim summary delivery failed', { error: err.message });
+      }
+    }
+
+    return { discordId: entry.discordId, summary };
+  }
+
+  async _runClaimCycle({ source, force }) {
+    const summaries = [];
+
+    for (const entry of this.entries.values()) {
+      let outcome;
+      try {
+        outcome = await this._runForEntry(entry, { source, force });
+      } catch (err) {
+        // A single account must never stop the remaining linked accounts from
+        // being checked. _runForEntry catches expected failures; this is the
+        // last line of defence.
+        logger.error('Account cycle entry crashed', errorInfo(err));
+        outcome = { discordId: entry.discordId, error: err.message };
       }
 
-      if (this.config.claim.accountGapMs > 0) {
+      summaries.push(outcome);
+
+      // Only space out accounts that actually contacted Epic.
+      if (!outcome.skipped && Number(this.config.claim.accountGapMs) > 0) {
         await sleep(this.config.claim.accountGapMs);
       }
     }
