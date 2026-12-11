@@ -82,7 +82,7 @@ function errorMessage(err) {
   return err?.message || String(err);
 }
 
-function loginSuccessPayload(result) {
+function loginSuccessPayload(result, { isOwner = false } = {}) {
   const fields = [
     { name: 'Account', value: result.record.displayName || 'Unknown', inline: true },
     { name: 'Account ID', value: maskId(result.record.accountId), inline: true },
@@ -117,6 +117,15 @@ function loginSuccessPayload(result) {
     embed.addFields({
       name: 'Warnings',
       value: truncate(result.warnings.join('\n'), 1020)
+    });
+  }
+
+  if (isOwner) {
+    embed.addFields({
+      name: 'Owner note',
+      value:
+        'This vault uses a personal recovery key. After a Render outage, the GitHub fallback cannot ' +
+        'auto-unlock it. Run `/unlock` in the live bot first if you rely on that fallback.'
     });
   }
 
@@ -191,7 +200,7 @@ async function handleHelp(interaction) {
 }
 
 async function handleLogin(interaction, deps) {
-  const { accounts } = deps;
+  const { accounts, config } = deps;
   const discordId = interaction.user.id;
   const code = interaction.options.getString('code');
   const recoveryKey = interaction.options.getString('recovery_key');
@@ -227,7 +236,10 @@ async function handleLogin(interaction, deps) {
       keyText: recoveryKey || null,
       force
     });
-    await edit(interaction, loginSuccessPayload(result));
+    await edit(
+      interaction,
+      loginSuccessPayload(result, { isOwner: discordId === config.discord.ownerId })
+    );
   } catch (err) {
     logger.warn('Epic login failed', errorInfo(err));
     await edit(interaction, {
@@ -303,6 +315,16 @@ async function handleLock(interaction, deps) {
 
   if (!accounts.isUnlocked(discordId)) {
     await replyEphemeral(interaction, { content: 'Your vault is already locked.' });
+    return;
+  }
+
+  if (accounts.usesMasterKey(discordId)) {
+    await replyEphemeral(interaction, {
+      content:
+        'The owner vault is unlocked from `MASTER_KEY` and auto-unlocks on every restart, so locking it would ' +
+        'pause claims until the next restart and there is no separate recovery key to unlock it now. ' +
+        'Use `/login force:true` if you want to switch to a personal recovery key.'
+    });
     return;
   }
 
@@ -660,7 +682,7 @@ async function handleComponent(interaction, deps) {
 }
 
 async function handleModal(interaction, deps) {
-  const { accounts } = deps;
+  const { accounts, config } = deps;
   const discordId = interaction.user.id;
   const customId = interaction.customId;
 
@@ -676,7 +698,10 @@ async function handleModal(interaction, deps) {
         keyText: recoveryKey.trim() || null,
         force
       });
-      await edit(interaction, loginSuccessPayload(result));
+      await edit(
+        interaction,
+        loginSuccessPayload(result, { isOwner: discordId === config.discord.ownerId })
+      );
     } catch (err) {
       logger.warn('Epic login via modal failed', errorInfo(err));
       await edit(interaction, {

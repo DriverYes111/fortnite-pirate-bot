@@ -539,6 +539,7 @@ function buildHelpEmbed() {
         'After a bot restart',
         [
           'Run `/unlock` and paste the recovery key. Automatic claims resume immediately.',
+          'The owner vault created from `MASTER_KEY` auto-unlocks and needs no key. If the owner switches to a personal key with `/login force:true`, they must `/unlock` like everyone else, and the GitHub fallback cannot auto-unlock.',
           'The bot DMs you a reminder if your vault is locked. If you lost the key, run `/login force:true` to start over. The old vault cannot be recovered.'
         ].join('\n')
       ),

@@ -150,15 +150,19 @@ async function testAccounts() {
   assert.strictEqual(accounts.isLinked(otherId), false);
   assert.strictEqual(accounts.isUnlocked(ownerId), true);
   assert.strictEqual(accounts.getAccountSummary(ownerId).displayName, 'Legacy Owner');
+  assert.strictEqual(accounts.usesMasterKey(ownerId), true);
+  assert.strictEqual(accounts.usesMasterKey(otherId), false);
 
   accounts.lock(ownerId);
   assert.strictEqual(accounts.isUnlocked(ownerId), false);
+  assert.strictEqual(accounts.usesMasterKey(ownerId), false);
   assert.strictEqual(accounts.getAccountSummary(ownerId).displayName, null);
   await assert.rejects(() => accounts.unlock(ownerId, encodeKey(generateKey())));
 
   const result = await accounts.unlock(ownerId, encodeKey(deriveOwnerKey(masterKey)));
   assert.strictEqual(result.summary.displayName, 'Legacy Owner');
   assert.strictEqual(accounts.isUnlocked(ownerId), true);
+  assert.strictEqual(accounts.usesMasterKey(ownerId), true);
 
   accounts.lock(ownerId);
   await accounts.deleteLocked(ownerId);

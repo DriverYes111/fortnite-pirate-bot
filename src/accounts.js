@@ -143,6 +143,19 @@ class AccountManager {
     return entry.linked && entry.unlocked && entry.vault.isUnlocked();
   }
 
+  // True when this vault was unlocked with the MASTER_KEY-derived owner key.
+  // The owner has no separate recovery key in that case, so /lock would leave
+  // the vault locked until the next restart.
+  usesMasterKey(discordId) {
+    const entry = this.entry(discordId);
+    return Boolean(
+      entry.unlocked &&
+        Buffer.isBuffer(entry.key) &&
+        entry.key.length === this.ownerKey.length &&
+        entry.key.equals(this.ownerKey)
+    );
+  }
+
   getTokenManager(discordId) {
     const entry = this.entry(discordId);
     if (!entry.linked) throw new NotLinkedError();
