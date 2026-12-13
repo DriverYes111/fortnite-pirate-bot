@@ -113,6 +113,13 @@ function isVehicleCosmeticPrefix(prefix) {
   return VEHICLE_COSMETIC_PREFIX.test(prefix);
 }
 
+function isVehicleCosmeticTemplate(templateId) {
+  const value = String(templateId || '').trim();
+  if (!value) return false;
+  const colon = value.indexOf(':');
+  return isVehicleCosmeticPrefix(colon === -1 ? value : value.slice(0, colon));
+}
+
 function isCosmeticTemplate(templateId) {
   if (typeof templateId !== 'string') return false;
   const value = templateId.trim();
@@ -206,7 +213,14 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     const storefronts = Array.isArray(entry._storefronts)
       ? entry._storefronts
       : [entry._storefront || ''];
-    const inTokenShop = storefronts.some((name) => TOKEN_SHOP_STOREFRONTS.has(name));
+    // Vehicle cosmetics are Item Shop items even when Epic gives them their
+    // own storefront. Their grant type is unambiguous, so token coverage does
+    // not depend on the storefront name.
+    const hasVehicleGrant = grants.some((grant) =>
+      isVehicleCosmeticTemplate(grant?.templateId)
+    );
+    const inTokenShop =
+      hasVehicleGrant || storefronts.some((name) => TOKEN_SHOP_STOREFRONTS.has(name));
     const excludedFromToken = meta.get('DelilahShopExcluded') === 'true';
 
     if (price) mtxOffers.push(entry);

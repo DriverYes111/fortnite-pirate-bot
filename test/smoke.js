@@ -477,7 +477,7 @@ function testCatalog() {
     {
       storefronts: [
         {
-          name: 'BRWeeklyStorefront',
+          name: 'BRVehicleStorefront',
           catalogEntries: [
             sampleOffer('vehicle-bundle', 1500, 1500, [
               'CarBody_Lime',
