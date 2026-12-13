@@ -492,7 +492,10 @@ function testCatalog() {
     'Vehicle:CarBody_Lime',
     'VehicleCosmetics_Wheel:Wheel_Lime2',
     'vehiclecosmetics_wheel:wheel_lime2',
-    'athenaCharacter:CID_CASE'
+    'athenaCharacter:CID_CASE',
+    'HomebaseBannerIcon:StandardBanner_1',
+    'HomebaseBannerColor:DefaultColorBanner',
+    'AthenaBanner:Banner_Test'
   ]) {
     assert.strictEqual(isCosmeticTemplate(templateId), true, templateId);
   }

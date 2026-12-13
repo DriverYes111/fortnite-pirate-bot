@@ -217,6 +217,9 @@ function isCosmeticTemplate(templateId) {
   if (lower.startsWith('athena')) return !NON_COSMETIC_ATHENA.test(lower);
   if (lower.startsWith('sparks')) return true;
   if (lower.startsWith('cosmetic')) return true;
+  // Banners are cosmetic profile items; they are rarely sold in the Item Shop,
+  // but a free or token-covered banner should not be dropped by the filter.
+  if (lower.startsWith('homebasebanner')) return true;
   return isVehicleCosmeticPrefix(prefix);
 }
 
