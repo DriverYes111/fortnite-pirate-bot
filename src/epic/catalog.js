@@ -88,6 +88,60 @@ function flattenOffers(catalog) {
   return [...byId.values()];
 }
 
+// DynamicBundle entries (offerType "DynamicBundle") carry no `prices` array.
+// Their personalized price lives in `dynamicBundleInfo`, where Epic already
+// subtracts the value of the items the account owns. Ignoring this shape made
+// every unowned dynamic bundle look unpurchasable, which silently skipped free
+// Item Shop bundles for accounts that do not own the whole set. The purchase
+// endpoint accepts these "v2:/..." offer IDs (verified against a fully owned
+// bundle, which answered "All items in this bundle are already owned").
+function dynamicBundlePrice(entry) {
+  const info = entry?.dynamicBundleInfo;
+  if (!info || typeof info !== 'object') return null;
+  if (Array.isArray(entry?.prices) && entry.prices.length > 0) return null;
+  if (String(info.currencyType || '').toLowerCase() !== 'mtxcurrency') return null;
+
+  // discountedBasePrice is personalized: Epic subtracts the value of items the
+  // account already owns. It can go negative when the owned-value reduction is
+  // larger than the bundle price; the effective price is then 0, not invalid.
+  const rawFinalPrice = Number(info.discountedBasePrice);
+  if (!Number.isFinite(rawFinalPrice)) return null;
+  const finalPrice = Math.max(0, rawFinalPrice);
+
+  // Keep a positive "was this paid?" signal for diagnostics. discountedBasePrice
+  // is already personalized, so use the largest listed reference price.
+  const bundleItems = Array.isArray(info.bundleItems) ? info.bundleItems : [];
+  const itemTotal = bundleItems.reduce((sum, item) => {
+    const value = Number(item?.regularPrice);
+    return sum + (Number.isFinite(value) && value > 0 ? value : 0);
+  }, 0);
+  const regularBase = Number(info.regularBasePrice);
+  const floor = Number(info.floorPrice);
+  const regularPrice = Math.max(
+    Number.isFinite(regularBase) && regularBase > 0 ? regularBase : 0,
+    Number.isFinite(floor) && floor > 0 ? floor : 0,
+    itemTotal
+  );
+
+  return {
+    currencyType: 'MtxCurrency',
+    currencySubType: typeof info.currencySubType === 'string' ? info.currencySubType : '',
+    regularPrice,
+    basePrice: regularPrice,
+    finalPrice
+  };
+}
+
+// True when the offer has no explicit Mtx price list and must be priced from
+// dynamicBundleInfo. The purchase path uses this to treat an Epic price
+// rejection as "unavailable" instead of a dangerous safety stop.
+function isDynamicBundlePriced(entry) {
+  return (
+    Boolean(entry?.dynamicBundleInfo) &&
+    !(Array.isArray(entry?.prices) && entry.prices.length > 0)
+  );
+}
+
 function getMtxPrice(entry) {
   const prices = Array.isArray(entry?.prices) ? entry.prices : [];
   const valid = prices.filter((price) => {
@@ -98,7 +152,7 @@ function getMtxPrice(entry) {
     const finalPrice = Number(price.finalPrice);
     return Number.isFinite(finalPrice) && finalPrice >= 0;
   });
-  if (valid.length === 0) return null;
+  if (valid.length === 0) return dynamicBundlePrice(entry);
   // Prefer an explicit 0-price entry if Epic returns more than one Mtx price.
   // A missing/negative price is not a purchasable price and must not make a
   // paid offer look free.
@@ -227,6 +281,12 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
   let vehicleSkippedNoPrice = 0;
   let vehicleSkippedExcluded = 0;
   const vehicleSkippedUnownedItems = [];
+  // DynamicBundle offers have no price list; their personalized price lives in
+  // dynamicBundleInfo. Count them separately so /health can prove they are
+  // being considered.
+  let dynamicBundleOffers = 0;
+  let dynamicBundleEligible = 0;
+  let dynamicBundleOwned = 0;
   // Paid cosmetic offers that are not in any recognized token storefront. This
   // is a diagnostic only: recognize new storefronts deliberately instead of
   // buying everything with a cosmetic grant.
@@ -246,6 +306,8 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     const storefronts = Array.isArray(entry._storefronts)
       ? entry._storefronts
       : [entry._storefront || ''];
+    const dynamicBundle = isDynamicBundlePriced(entry);
+    if (dynamicBundle) dynamicBundleOffers += 1;
     // Vehicle cosmetics are Item Shop items even when Epic gives them their
     // own storefront. Their grant type is unambiguous, so token coverage does
     // not depend on the storefront name.
@@ -262,7 +324,7 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
         String(value).toLowerCase() === 'true'
     );
 
-    if (price) mtxOffers.push(entry);
+    if (price && !dynamicBundle) mtxOffers.push(entry);
 
     const actualZeroPrice = Boolean(price && Number(price.finalPrice) === 0);
     // A token only makes a real MtxCurrency offer free. Offers with no Mtx
@@ -359,12 +421,16 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     }
 
     if (actualZeroPrice) {
-      zeroPriceOffers.push(entry);
+      // Dynamic-bundle prices are personalized from ownership, not token
+      // evidence, so they must not distort the pricing fallback ratio.
+      if (!dynamicBundle) {
+        zeroPriceOffers.push(entry);
 
-      const wasPaid = [price.regularPrice, price.basePrice, price.dynamicRegularPrice].some(
-        (value) => Number(value) > 0
-      );
-      if (wasPaid) zeroPricePaidOffers.push(entry);
+        const wasPaid = [price.regularPrice, price.basePrice, price.dynamicRegularPrice].some(
+          (value) => Number(value) > 0
+        );
+        if (wasPaid) zeroPricePaidOffers.push(entry);
+      }
     } else {
       tokenCoveredOffers.push(entry);
     }
@@ -402,15 +468,22 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
       isBundle: isBundleOffer(entry),
       section: entry._storefront || '',
       tokenFree: tokenCovered,
-      tokenUntil: tokenCovered ? tokenUntil : null
+      tokenUntil: tokenCovered ? tokenUntil : null,
+      // A price taken from dynamicBundleInfo is personalized and cannot be
+      // independently confirmed. A price rejection from Epic means nothing
+      // was bought, so the purchase path records it as unavailable instead of
+      // tripping the safety stop.
+      priceProbe: dynamicBundle
     };
 
     if (unownedGrants.length === 0) {
       ownedEligible.push(item);
       if (hasVehicleGrant) vehicleOwned += 1;
+      if (dynamicBundle) dynamicBundleOwned += 1;
     } else {
       eligible.push(item);
       if (hasVehicleGrant) vehicleEligible += 1;
+      if (dynamicBundle) dynamicBundleEligible += 1;
     }
   }
 
@@ -436,6 +509,9 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     vehicleSkippedNoPrice,
     vehicleSkippedExcluded,
     vehicleSkippedUnownedItems,
+    dynamicBundleOffers,
+    dynamicBundleEligible,
+    dynamicBundleOwned,
     uncoveredCosmeticOffers,
     uncoveredCosmeticItems,
     unpricedCosmeticOffers,
@@ -627,6 +703,7 @@ module.exports = {
   fetchCatalog,
   flattenOffers,
   getMtxPrice,
+  isDynamicBundlePriced,
   isCosmeticTemplate,
   cosmeticGrants,
   offerLabel,

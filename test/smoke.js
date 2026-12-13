@@ -22,10 +22,15 @@ const {
   buildInventory,
   detectPirateStatus,
   getMtxPrice,
+  isDynamicBundlePriced,
   isCosmeticTemplate,
   sortForClaiming
 } = require(path.join(SRC, 'epic', 'catalog'));
-const { classifyEpicError } = require(path.join(SRC, 'epic', 'purchase'));
+const {
+  claimOffer,
+  PurchaseResultError,
+  classifyEpicError
+} = require(path.join(SRC, 'epic', 'purchase'));
 const { ClaimRunner } = require(path.join(SRC, 'claim', 'runner'));
 const { extractAuthorizationCode } = require(path.join(SRC, 'epic', 'auth'));
 const {
@@ -514,6 +519,59 @@ function testCatalog() {
     null
   );
 
+  // DynamicBundle offers have an empty `prices` array; their personalized
+  // price lives in dynamicBundleInfo. They must not be treated as unpriced.
+  assert.strictEqual(
+    isDynamicBundlePriced({ offerType: 'DynamicBundle', prices: [], dynamicBundleInfo: {} }),
+    true
+  );
+  assert.strictEqual(
+    isDynamicBundlePriced({
+      prices: [{ currencyType: 'MtxCurrency', finalPrice: 0 }],
+      dynamicBundleInfo: {}
+    }),
+    false
+  );
+  const dynamicPrice = getMtxPrice({
+    offerType: 'DynamicBundle',
+    prices: [],
+    dynamicBundleInfo: {
+      currencyType: 'MtxCurrency',
+      discountedBasePrice: 1200,
+      regularBasePrice: 1200,
+      floorPrice: 400,
+      bundleItems: [
+        { regularPrice: 800, item: { templateId: 'AthenaCharacter:CID_DYN' } },
+        { regularPrice: 0, item: { templateId: 'AthenaBackpack:BID_DYN' } }
+      ]
+    }
+  });
+  assert.strictEqual(dynamicPrice.currencyType, 'MtxCurrency');
+  assert.strictEqual(dynamicPrice.finalPrice, 1200);
+  assert.strictEqual(dynamicPrice.regularPrice, 1200);
+  assert.strictEqual(
+    getMtxPrice({
+      prices: [],
+      dynamicBundleInfo: { currencyType: 'GameItem', discountedBasePrice: 0 }
+    }),
+    null
+  );
+  assert.strictEqual(
+    getMtxPrice({
+      prices: [],
+      dynamicBundleInfo: { currencyType: 'MtxCurrency', discountedBasePrice: -1 }
+    }).finalPrice,
+    0
+  );
+  // An explicit RealMoney price list must win over dynamicBundleInfo.
+  assert.strictEqual(
+    getMtxPrice({
+      prices: [{ currencyType: 'RealMoney', finalPrice: 0 }],
+      dynamicBundleInfo: { currencyType: 'MtxCurrency', discountedBasePrice: 0 }
+    }),
+    null
+  );
+
   const inventory = buildInventory(sampleCatalog(), new Set(['AthenaDance:EID_A']));
 
   assert.strictEqual(inventory.mtxOffers.length, 5);
@@ -737,6 +795,126 @@ function testCatalog() {
   assert.strictEqual(vehicleFree.tokenFree, false);
   assert.strictEqual(vehicleFree.price.finalPrice, 0);
 
+  // Dynamic bundles are claimable: their personalized price comes from
+  // dynamicBundleInfo, and their "v2:/..." offer IDs are accepted by the
+  // purchase endpoint. They must never be counted as token-pricing evidence.
+  const dynamicUntil = new Date(Date.now() + 5 * 86400000).toISOString();
+  const dynamicBundle = {
+    offerId: 'v2:/dynamic-bundle',
+    devName: "[VIRTUAL]1 x Raphael, 1 x Raph's Sai Holster for 1200 MtxCurrency",
+    offerType: 'DynamicBundle',
+    prices: [],
+    dynamicBundleInfo: {
+      currencyType: 'MtxCurrency',
+      currencySubType: '',
+      discountedBasePrice: 1200,
+      regularBasePrice: 1200,
+      floorPrice: 400,
+      bundleItems: [
+        {
+          regularPrice: 800,
+          discountedPrice: 800,
+          alreadyOwnedPriceReduction: 0,
+          item: { templateId: 'AthenaCharacter:CID_DYNAMIC' }
+        },
+        {
+          regularPrice: 0,
+          discountedPrice: 0,
+          alreadyOwnedPriceReduction: 0,
+          item: { templateId: 'AthenaBackpack:BID_DYNAMIC' }
+        }
+      ]
+    },
+    itemGrants: [
+      { templateId: 'AthenaCharacter:CID_DYNAMIC', quantity: 1 },
+      { templateId: 'AthenaBackpack:BID_DYNAMIC', quantity: 1 }
+    ],
+    metaInfo: []
+  };
+  const dynamicInventory = buildInventory(
+    {
+      storefronts: [
+        {
+          name: 'BRWeeklyStorefront',
+          catalogEntries: [
+            dynamicBundle,
+            {
+              ...dynamicBundle,
+              offerId: 'v2:/dynamic-owned',
+              dynamicBundleInfo: {
+                ...dynamicBundle.dynamicBundleInfo,
+                discountedBasePrice: 0,
+                bundleItems: [
+                  {
+                    regularPrice: 800,
+                    discountedPrice: 800,
+                    alreadyOwnedPriceReduction: 800,
+                    item: { templateId: 'AthenaCharacter:CID_OWNED' }
+                  },
+                  {
+                    regularPrice: 0,
+                    discountedPrice: 0,
+                    alreadyOwnedPriceReduction: 0,
+                    item: { templateId: 'AthenaBackpack:BID_OWNED' }
+                  }
+                ]
+              },
+              itemGrants: [
+                { templateId: 'AthenaCharacter:CID_OWNED', quantity: 1 },
+                { templateId: 'AthenaBackpack:BID_OWNED', quantity: 1 }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    new Set([
+      'AthenaCharacter:CID_OWNED',
+      'AthenaBackpack:BID_OWNED'
+    ]),
+    { tokenActive: true, tokenUntil: dynamicUntil }
+  );
+  // The fully owned bundle is not queued; the unowned one is queued for 0.
+  assert.strictEqual(dynamicInventory.dynamicBundleOffers, 2);
+  assert.strictEqual(dynamicInventory.dynamicBundleOwned, 1);
+  assert.strictEqual(dynamicInventory.dynamicBundleEligible, 1);
+  assert.strictEqual(dynamicInventory.eligibleCount, 1);
+  const dynamicItem = dynamicInventory.eligible[0];
+  assert.strictEqual(dynamicItem.offerId, 'v2:/dynamic-bundle');
+  assert.strictEqual(dynamicItem.tokenFree, true);
+  assert.strictEqual(dynamicItem.price.finalPrice, 0);
+  assert.strictEqual(dynamicItem.priceProbe, true);
+  assert.strictEqual(dynamicItem.isBundle, true);
+  // Ownership-personalized bundle prices must not look like token evidence.
+  assert.strictEqual(dynamicInventory.mtxOffers.length, 0);
+  assert.strictEqual(dynamicInventory.zeroPriceOffers.length, 0);
+  assert.strictEqual(detectPirateStatus({ items: [] }, dynamicInventory).active, false);
+
+  // Without the token a paid dynamic bundle is not queued.
+  const dynamicInactive = buildInventory(
+    { storefronts: [{ name: 'BRWeeklyStorefront', catalogEntries: [dynamicBundle] }] },
+    new Set(),
+    { tokenActive: false }
+  );
+  assert.strictEqual(dynamicInactive.eligibleCount, 0);
+  assert.strictEqual(dynamicInactive.dynamicBundleEligible, 0);
+
+  // If the personalized bundle price is already 0, the remaining item is a
+  // legitimate naturally free claim even without the token.
+  const zeroDynamicBundle = {
+    ...dynamicBundle,
+    offerId: 'v2:/dynamic-free',
+    dynamicBundleInfo: { ...dynamicBundle.dynamicBundleInfo, discountedBasePrice: 0 }
+  };
+  const dynamicFree = buildInventory(
+    { storefronts: [{ name: 'BRWeeklyStorefront', catalogEntries: [zeroDynamicBundle] }] },
+    new Set(),
+    { tokenActive: false }
+  );
+  assert.strictEqual(dynamicFree.eligibleCount, 1);
+  assert.strictEqual(dynamicFree.eligible[0].tokenFree, false);
+  assert.strictEqual(dynamicFree.eligible[0].priceProbe, true);
+
   const activeProfile = {
     stats: {
       attributes: {
@@ -959,6 +1137,46 @@ function testErrorsAndAuthCode() {
   assert.throws(() => extractAuthorizationCode(''));
 }
 
+async function testDynamicBundlePurchaseProbe() {
+  const unsafeError = () =>
+    new PurchaseResultError('The offer price is no longer 0.', { classification: 'unsafe' });
+
+  // A dynamic bundle price comes from personalized catalog data. Epic rejecting
+  // the zero expectedTotalPrice means it was not free; nothing was bought, so
+  // this must be "unavailable", not a run-wide safety stop.
+  const probed = await claimOffer({
+    tokenManager: {},
+    item: { offerId: 'v2:/dynamic', priceProbe: true },
+    maxRetries: 0,
+    purchaseFn: async () => {
+      throw unsafeError();
+    }
+  });
+  assert.strictEqual(probed.status, 'unavailable');
+  assert.strictEqual(probed.safetyStop, undefined);
+
+  // The same reply for a normally priced offer must still stop the run.
+  const strict = await claimOffer({
+    tokenManager: {},
+    item: { offerId: 'priced-offer' },
+    maxRetries: 0,
+    purchaseFn: async () => {
+      throw unsafeError();
+    }
+  });
+  assert.strictEqual(strict.status, 'failed');
+  assert.strictEqual(strict.safetyStop, true);
+
+  const claimed = await claimOffer({
+    tokenManager: {},
+    item: { offerId: 'v2:/dynamic', priceProbe: true },
+    maxRetries: 0,
+    purchaseFn: async () => ({ notifications: [{ lootResult: { items: [1, 2] } }] })
+  });
+  assert.strictEqual(claimed.status, 'claimed');
+  assert.strictEqual(claimed.grantedCount, 2);
+}
+
 function testEmbeds() {
   const now = new Date();
   const inventory = {
@@ -1156,6 +1374,7 @@ async function main() {
   await testClaimRunnerPricingFallback();
   testNoTokenActivation();
   testErrorsAndAuthCode();
+  await testDynamicBundlePurchaseProbe();
   testEmbeds();
   await testHealthServer();
   console.log('All smoke tests passed.');

@@ -22,7 +22,7 @@ A private Discord bot for a small allowlist of people and **their own Epic Games
 Automatic claiming:
 
 - Runs a **full check every 10 minutes** (at :01, :11, :21, :31, :41, :51 UTC), plus a catch-up cycle after a restart and an immediate check after `/login` or `/unlock`.
-- Filters strictly for `prices[0].currencyType === "MtxCurrency"` and `finalPrice === 0`, except while Pirate Shop Access makes eligible Item Shop cosmetics free; those still use `expectedTotalPrice: 0`.
+- Filters strictly for `MtxCurrency` prices with `finalPrice === 0`; Epic's `DynamicBundle` offers have no price list, so their personalized `dynamicBundleInfo` price is used instead. While Pirate Shop Access makes eligible Item Shop cosmetics free, every purchase still uses `expectedTotalPrice: 0`.
 - Claims bundles first, tracks their grants locally, then refreshes ownership before claiming singles.
 - Waits 1.5–2 seconds between purchases.
 - Checks the V-Bucks balance before, after bundles, and after the run and warns if it ever drops.
@@ -50,7 +50,7 @@ The bot **never spends V-Bucks**, **never buys Battle Pass tiers**, and **never 
   ├─ read `in_app_purchases.purchaseProcessingOverride.delilahShopUntil`
   ├─ GET the official Fortnite item shop catalog
   ├─ if active, treat unowned BR Item Shop cosmetics as free (the catalog still shows regular prices)
-  ├─ skip `DelilahShopExcluded` offers, bundles first
+  ├─ skip `DelilahShopExcluded` offers; include personalized DynamicBundle offers; bundles first
   ├─ PurchaseCatalogEntry with expectedTotalPrice: 0 (Epic rejects anything not actually free)
   ├─ refresh ownership → claim remaining singles; treat bundle-covered items as owned
   ├─ compare V-Bucks before, after bundles, and after the run
@@ -71,6 +71,7 @@ Only the official Epic storefront is used for purchases. Third-party APIs (inclu
 - **Owner key.** `MASTER_KEY` derives only the owner's vault key, so the owner's account can auto-unlock after a restart. Other users' vaults cannot be decrypted with it. If the owner chooses a custom recovery key at `/login`, they must `/unlock` manually instead.
 - **Hard price guard.** For normal offers, a purchase is only attempted when the selected price is `MtxCurrency` with `finalPrice === 0`. While Pirate Shop Access is active, the `common_core` profile's `delilahShopUntil` override marks Item Shop cosmetics as free; the bot still sends `expectedTotalPrice: 0`, and Epic rejects any offer that is not actually free.
 - **Bundles first.** Prevents buying individual items that a free bundle already includes. The bot also treats `purchase_not_allowed` / "exceeding the limit of 0" as already owned, which is what Epic returns for a bundle single that was just granted.
+- **Dynamic bundles included.** Epic's `DynamicBundle` offers (`v2:/...` offer IDs) have no `prices` array; their personalized price is read from `dynamicBundleInfo`, which already subtracts owned items. The same zero-price rule applies. If Epic rejects the zero expected total, the bundle is reported as unavailable rather than failing the whole run; Epic never charges for a rejected `expectedTotalPrice`.
 - **Rate-limit friendly.** Random 1.5–2 second delay between purchases; retries with backoff for network and rate-limit failures.
 - **V-Bucks guard.** Balance is read before the run, after the bundle batch, and at the end; any drop stops the run or is reported.
 - **No auto-activation.** The bot will not call `ActivateDelilahShopToken`.

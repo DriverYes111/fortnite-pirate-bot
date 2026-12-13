@@ -191,14 +191,15 @@ async function claimOffer({
   item,
   maxRetries = 3,
   sleepFn = sleep,
-  onRetry = null
+  onRetry = null,
+  purchaseFn = purchaseOffer
 }) {
   let attempt = 0;
   let authRetried = false;
 
   while (true) {
     try {
-      const data = await purchaseOffer({ tokenManager, item });
+      const data = await purchaseFn({ tokenManager, item });
       return {
         status: 'claimed',
         message: null,
@@ -208,15 +209,23 @@ async function claimOffer({
       };
     } catch (err) {
       const isPurchaseError = err instanceof PurchaseResultError;
+      const classification =
+        isPurchaseError && item?.priceProbe && err.classification === 'unsafe'
+          ? // The price came from dynamicBundleInfo, which is personalized and
+            // cannot be verified from the catalog. Epic rejecting the zero
+            // expectedTotalPrice means the bundle is not free right now; it
+            // did not charge anything, so this is not a safety stop.
+            'unavailable'
+          : err.classification;
 
       if (isPurchaseError) {
-        if (err.classification === 'owned') {
+        if (classification === 'owned') {
           return { status: 'owned', message: err.message, attempts: attempt + 1 };
         }
-        if (err.classification === 'unavailable') {
+        if (classification === 'unavailable') {
           return { status: 'unavailable', message: err.message, attempts: attempt + 1 };
         }
-        if (err.classification === 'safety' || err.classification === 'unsafe') {
+        if (classification === 'safety' || classification === 'unsafe') {
           return {
             status: 'failed',
             message: err.message,
