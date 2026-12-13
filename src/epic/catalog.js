@@ -226,13 +226,18 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     if (price) mtxOffers.push(entry);
 
     const actualZeroPrice = Boolean(price && Number(price.finalPrice) === 0);
+    // A token only makes a real MtxCurrency offer free. Offers with no Mtx
+    // price (for example a Rocket Racing quest pack priced in another
+    // currency) are not purchasable through the MtxCurrency endpoint; queueing
+    // one causes Epic to reject the whole run.
     const tokenCovered =
       tokenActive &&
       !actualZeroPrice &&
       inTokenShop &&
       grants.length > 0 &&
       !excludedFromToken &&
-      (!price || price.currencyType === 'MtxCurrency');
+      Boolean(price) &&
+      price.currencyType === 'MtxCurrency';
 
     if (!actualZeroPrice && !tokenCovered) continue;
 

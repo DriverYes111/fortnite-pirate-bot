@@ -486,7 +486,15 @@ function testCatalog() {
               'Booster_SoulReaper',
               'DriftTrail_SoulReaper'
             ]),
-            sampleOffer('vehicle-free', 0, 400, ['Wheel_Hakka'])
+            sampleOffer('vehicle-free', 0, 400, ['Wheel_Hakka']),
+            {
+              offerId: 'vehicle-no-mtx',
+              devName: 'Fuse Starter Quest Pack',
+              offerType: 'StaticPrice',
+              prices: [{ currencyType: 'RealMoney', finalPrice: 0, regularPrice: 0 }],
+              itemGrants: [{ templateId: 'CarBody_Fuse', quantity: 1 }],
+              metaInfo: []
+            }
           ]
         }
       ]
@@ -495,6 +503,10 @@ function testCatalog() {
     { tokenActive: true, tokenUntil: vehicleUntil }
   );
   assert.strictEqual(vehicleInventory.eligibleCount, 2);
+  assert.ok(
+    !vehicleInventory.eligible.some((item) => item.offerId === 'vehicle-no-mtx'),
+    'offers without a MtxCurrency price must not be queued'
+  );
   const vehicleBundle = vehicleInventory.eligible.find(
     (item) => item.offerId === 'vehicle-bundle'
   );
@@ -534,6 +546,17 @@ function testErrorsAndAuthCode() {
     'owned'
   );
   assert.strictEqual(classifyEpicError('', 'not enough MTX'), 'unsafe');
+  assert.strictEqual(classifyEpicError('', 'price changed from 0 to 500'), 'unsafe');
+  // Free promotional packs can be listed without an MtxCurrency price. Epic's
+  // "could not find ... price" reply must skip that offer, not safety-stop the
+  // entire run before the vehicle cosmetics are reached.
+  assert.strictEqual(
+    classifyEpicError(
+      '',
+      'Could not find MtxCurrency- price for catalog item FB27C57541709E7A87D78597289E2681'
+    ),
+    'unavailable'
+  );
   assert.strictEqual(classifyEpicError('', 'too many requests'), 'rate_limit');
   // Bundle singles are attempted after the bundle is claimed; Epic reports the
   // already-granted item as purchase_not_allowed with an "exceeding the limit

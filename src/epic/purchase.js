@@ -36,6 +36,18 @@ function classifyEpicError(code, message) {
   ) {
     return 'unavailable';
   }
+  // Some free promotional packs (for example a Rocket Racing starter quest
+  // pack) are listed in the shop but have no MtxCurrency price. Epic answers a
+  // purchase attempt with "Could not find MtxCurrency- price for catalog item".
+  // That is an unbuyable offer, not a dangerous price change, so skip it and
+  // keep processing the rest of the shop.
+  if (
+    (text.includes('could not find') && text.includes('price')) ||
+    text.includes('no price') ||
+    text.includes('price not found')
+  ) {
+    return 'unavailable';
+  }
   if (text.includes('rate') || text.includes('throttl') || text.includes('too many')) {
     return 'rate_limit';
   }
