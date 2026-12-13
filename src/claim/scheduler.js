@@ -42,6 +42,14 @@ function startClaimScheduler({ accounts, config, state }) {
     return { task: null, runNow: null };
   }
 
+  // A fresh process has no cron timestamp yet. Mark the scheduler as started
+  // so /health does not look stalled during the startup catch-up delay, which
+  // would otherwise let the GitHub fallback run at the same time.
+  if (!state.lastCronAt) {
+    state.lastCronAt = new Date().toISOString();
+    state.lastCronStatus = 'scheduled';
+  }
+
   let lastTriggerAt = 0;
   let task = null;
   let catchUpRequested = false;
