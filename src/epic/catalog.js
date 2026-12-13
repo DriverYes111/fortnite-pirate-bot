@@ -232,6 +232,12 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
   // buying everything with a cosmetic grant.
   let uncoveredCosmeticOffers = 0;
   const uncoveredCosmeticItems = [];
+  // Unowned cosmetics in a recognized token storefront that have no
+  // MtxCurrency price at all. These cannot be purchased through the Mtx
+  // endpoint (Epic answers "Could not find MtxCurrency price"), so they are
+  // reported instead of queued.
+  let unpricedCosmeticOffers = 0;
+  const unpricedCosmeticItems = [];
 
   for (const entry of offers) {
     const price = getMtxPrice(entry);
@@ -286,6 +292,31 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
           uncoveredCosmeticOffers += 1;
           if (uncoveredCosmeticItems.length < 10) {
             uncoveredCosmeticItems.push({
+              offerId: entry.offerId,
+              label: offerLabel(entry),
+              storefronts,
+              unownedGrants: unowned
+                .map((grant) => grant.templateId)
+                .slice(0, 8)
+            });
+          }
+        }
+      }
+
+      if (
+        !price &&
+        !hasVehicleGrant &&
+        grants.length > 0 &&
+        inTokenShop &&
+        !excludedFromToken
+      ) {
+        const unowned = grants.filter(
+          (grant) => grant.templateId && !owned.has(grant.templateId)
+        );
+        if (unowned.length > 0) {
+          unpricedCosmeticOffers += 1;
+          if (unpricedCosmeticItems.length < 10) {
+            unpricedCosmeticItems.push({
               offerId: entry.offerId,
               label: offerLabel(entry),
               storefronts,
@@ -406,7 +437,9 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     vehicleSkippedExcluded,
     vehicleSkippedUnownedItems,
     uncoveredCosmeticOffers,
-    uncoveredCosmeticItems
+    uncoveredCosmeticItems,
+    unpricedCosmeticOffers,
+    unpricedCosmeticItems
   };
 }
 

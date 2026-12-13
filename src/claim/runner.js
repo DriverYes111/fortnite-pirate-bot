@@ -185,13 +185,21 @@ class ClaimRunner {
         vehicleSkippedExcluded: inventory.vehicleSkippedExcluded,
         vehicleSkippedUnownedItems: inventory.vehicleSkippedUnownedItems,
         uncoveredCosmeticOffers: inventory.uncoveredCosmeticOffers,
-        uncoveredCosmeticItems: inventory.uncoveredCosmeticItems
+        uncoveredCosmeticItems: inventory.uncoveredCosmeticItems,
+        unpricedCosmeticOffers: inventory.unpricedCosmeticOffers,
+        unpricedCosmeticItems: inventory.unpricedCosmeticItems
       };
 
       if (pirate.active && inventory.uncoveredCosmeticOffers > 0) {
         logger.warn(
           `${inventory.uncoveredCosmeticOffers} unowned paid cosmetic offer(s) are in a storefront ` +
             'that is not recognized as Pirate Shop coverage; they were not queued.'
+        );
+      }
+      if (pirate.active && inventory.unpricedCosmeticOffers > 0) {
+        logger.warn(
+          `${inventory.unpricedCosmeticOffers} unowned cosmetic offer(s) have no MtxCurrency price ` +
+            'and cannot be purchased directly; they were not queued.'
         );
       }
 

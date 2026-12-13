@@ -524,6 +524,10 @@ function testCatalog() {
   assert.strictEqual(inventory.naturalFreeEligibleCount, 2);
   assert.strictEqual(inventory.tokenCoveredEligibleCount, 0);
   assert.strictEqual(inventory.uncoveredCosmeticOffers, 0);
+  // The sample real-money offer sits in an Item Shop storefront but has no
+  // MtxCurrency price, so it is reported rather than queued.
+  assert.strictEqual(inventory.unpricedCosmeticOffers, 1);
+  assert.strictEqual(inventory.unpricedCosmeticItems[0].offerId, 'real-money');
 
   // A paid cosmetic in an unrecognized storefront is reported for diagnostics
   // but is not queued; a genuinely 0-price offer is still claimable there.
