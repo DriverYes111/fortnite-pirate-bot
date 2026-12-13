@@ -7,6 +7,7 @@ function recordRun(state, summary, discordId = null) {
     source: summary.source,
     claimed: summary.claimed?.length || 0,
     failed: summary.failed?.length || 0,
+    durationMs: Number.isFinite(summary.durationMs) ? summary.durationMs : null,
     inventory: summary.inventory || null,
     at
   };

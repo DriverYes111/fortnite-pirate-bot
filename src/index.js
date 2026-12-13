@@ -97,7 +97,6 @@ async function onReady(readyClient) {
   }
 
   const health = accounts.getHealthSummary();
-  const intervalMs = config.claim.intervalMinutes * 60 * 1000;
   const lastActivityMs = new Date(
     state.lastCycleAt || state.lastClaimAt || 0
   ).getTime();
@@ -127,8 +126,8 @@ async function onReady(readyClient) {
     }, config.claim.startupClaimDelayMs).unref();
   }
 
-  state.nextCronAt = new Date(Date.now() + intervalMs).toISOString();
-  state.nextClaimAt = state.nextCronAt;
+  // The scheduler owns the next-run estimate and keeps it aligned with the
+  // cron minute list; do not overwrite it with now + interval here.
 
   if (startupNoticeSent) return;
 

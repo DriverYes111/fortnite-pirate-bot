@@ -841,13 +841,9 @@ class AccountManager {
     }
 
     this.state.lastCycleAt = new Date().toISOString();
-    this.state.nextClaimAt = new Date(
-      Date.now() + this.config.claim.intervalMinutes * 60 * 1000
-    ).toISOString();
     if (typeof this.state.persist === 'function') {
       this.state.persist({
-        lastCycleAt: this.state.lastCycleAt,
-        nextClaimAt: this.state.nextClaimAt
+        lastCycleAt: this.state.lastCycleAt
       });
     }
 

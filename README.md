@@ -373,7 +373,7 @@ The live bot runs on Render's free tier at **https://fortnite-pirate-bot.onrende
 - `src/index.js` pings `RENDER_EXTERNAL_URL/health` every 10 minutes. This inbound request prevents the free tier's 15-minute spin-down.
 - Pushing to `main` triggers `.github/workflows/deploy.yml`, which calls Render's deploy API. You can also deploy manually from the Render dashboard.
 
-**Render caveats:** the free plan provides 750 instance hours per month, enough for one always-on service. Render may still restart or suspend a free service; the conditional GitHub Actions fallback below covers a daily claim if the service is unhealthy. The repository is public because Render fetches public repos without a GitHub App installation; it contains no tokens, `.env`, Discord IDs, or Epic secrets.
+**Render caveats:** the free plan provides 750 instance hours per month, enough for one always-on service. Render may still restart or suspend a free service; the conditional GitHub Actions fallback below covers a claim within six hours if the service is unhealthy. The repository is public because Render fetches public repos without a GitHub App installation; it contains no tokens, `.env`, Discord IDs, or Epic secrets.
 
 **Account and key changes on Render:** a successful link immediately writes the encrypted DM backup. After a deploy, every non-owner user must run `/unlock`; the bot sends a reminder and pauses only that user's claims. The owner's vault auto-unlocks unless the owner chose a custom recovery key. If a user deletes their DM backup and Render has no local vault, that user must run `/login force:true` again.
 
@@ -429,7 +429,7 @@ Stopping the task also stops the bot process. Starting it brings the bot back in
 
 ### Option E — GitHub Actions (free scheduled fallback)
 
-The repo includes `.github/workflows/daily-claim.yml`. At **01:05 UTC** it first checks `https://fortnite-pirate-bot.onrender.com/health`. If Render reports `"discord":"ready"`, the fallback skips, so it cannot duplicate the 10-minute loop's purchases. If Render is unhealthy, GitHub runs one owner claim, restores the owner vault from its DM backup, and DMs the summary. This is a scheduled claimer, not a live Discord gateway: slash commands only respond while the Render/PC bot is running.
+The repo includes `.github/workflows/daily-claim.yml`. Every six hours (00:05, 06:05, 12:05, 18:05 UTC) it first checks `https://fortnite-pirate-bot.onrender.com/health`. If Render reports `"discord":"ready"`, the fallback skips, so it cannot duplicate the 10-minute loop's purchases. If Render is unhealthy, GitHub runs one owner claim, restores the owner vault from its DM backup, and DMs the summary. This is a scheduled claimer, not a live Discord gateway: slash commands only respond while the Render/PC bot is running.
 
 - Secrets: `BOT_ENV_B64` only.
 - Run manually: **Actions → Fallback Pirate Shop claim → Run workflow**.

@@ -420,8 +420,9 @@ class ClaimRunner {
 
       summary.status = summary.failed.length > 0 ? 'partial' : 'ok';
       logger.info(
-        `Claim run finished: ${summary.claimed.length} claimed, ` +
-          `${summary.owned.length} already owned, ${summary.failed.length} failed`
+        `Claim run finished in ${Math.round((Date.now() - startedMs) / 1000)}s: ` +
+          `${summary.claimed.length} claimed, ${summary.owned.length} already owned, ` +
+          `${summary.unavailable.length} unavailable, ${summary.failed.length} failed`
       );
 
       return summary;
