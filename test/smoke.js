@@ -956,6 +956,19 @@ function testCatalog() {
     paidOnly
   );
   assert.deepStrictEqual(objectActivated.activatedYears, [2026]);
+  const mapActivated = detectPirateStatus(
+    {
+      stats: {
+        attributes: {
+          in_app_purchases: {
+            activatedDelilahTokens: { 'Token:delilahshoptoken_2027': true }
+          }
+        }
+      }
+    },
+    paidOnly
+  );
+  assert.deepStrictEqual(mapActivated.activatedYears, [2027]);
 
   // While the token is active, the game catalog still shows regular prices.
   // The common_core purchase override is authoritative and makes Item Shop

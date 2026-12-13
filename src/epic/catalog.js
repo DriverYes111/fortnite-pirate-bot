@@ -607,7 +607,10 @@ function pirateProfileStatus(commonCoreProfile) {
     ? rawActivatedTokens
     : typeof rawActivatedTokens === 'string'
       ? rawActivatedTokens.split(/[,;\s]+/).filter(Boolean)
-      : [];
+      : rawActivatedTokens && typeof rawActivatedTokens === 'object'
+        ? // Some profile revisions store this as a map keyed by token id.
+          Object.keys(rawActivatedTokens)
+        : [];
   const activatedTokens = activatedTokenList
     .map((value) => {
       if (typeof value === 'string') return value;
