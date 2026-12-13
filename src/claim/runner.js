@@ -144,7 +144,8 @@ class ClaimRunner {
         vehicleSkipped: inventory.vehicleSkipped,
         vehicleSkippedUnowned: inventory.vehicleSkippedUnowned,
         vehicleSkippedNoPrice: inventory.vehicleSkippedNoPrice,
-        vehicleSkippedExcluded: inventory.vehicleSkippedExcluded
+        vehicleSkippedExcluded: inventory.vehicleSkippedExcluded,
+        vehicleSkippedUnownedItems: inventory.vehicleSkippedUnownedItems
       };
 
       progress({ phase: 'loaded', summary });

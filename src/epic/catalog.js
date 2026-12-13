@@ -212,6 +212,7 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
   let vehicleSkippedUnowned = 0;
   let vehicleSkippedNoPrice = 0;
   let vehicleSkippedExcluded = 0;
+  const vehicleSkippedUnownedItems = [];
 
   for (const entry of offers) {
     const price = getMtxPrice(entry);
@@ -252,10 +253,25 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
         vehicleSkipped += 1;
         if (!price) vehicleSkippedNoPrice += 1;
         else if (excludedFromToken) vehicleSkippedExcluded += 1;
-        if (
-          grants.some((grant) => grant.templateId && !owned.has(grant.templateId))
-        ) {
+        const unownedVehicleGrants = grants.filter(
+          (grant) => grant.templateId && !owned.has(grant.templateId)
+        );
+        if (unownedVehicleGrants.length > 0) {
           vehicleSkippedUnowned += 1;
+          if (vehicleSkippedUnownedItems.length < 10) {
+            vehicleSkippedUnownedItems.push({
+              offerId: entry.offerId,
+              label: offerLabel(entry),
+              reason: !price
+                ? 'no_mtx_price'
+                : excludedFromToken
+                  ? 'excluded'
+                  : 'uncovered',
+              unownedGrants: unownedVehicleGrants
+                .map((grant) => grant.templateId)
+                .slice(0, 8)
+            });
+          }
         }
       }
       continue;
@@ -335,7 +351,8 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     vehicleSkipped,
     vehicleSkippedUnowned,
     vehicleSkippedNoPrice,
-    vehicleSkippedExcluded
+    vehicleSkippedExcluded,
+    vehicleSkippedUnownedItems
   };
 }
 

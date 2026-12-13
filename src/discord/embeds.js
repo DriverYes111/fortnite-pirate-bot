@@ -370,6 +370,23 @@ function buildSummaryPayload(summary) {
           .join('\n')
       )
     );
+
+    const skippedUnowned = Array.isArray(inventory.vehicleSkippedUnownedItems)
+      ? inventory.vehicleSkippedUnownedItems
+      : [];
+    if (skippedUnowned.length > 0) {
+      overview.addFields(
+        field(
+          'Unowned vehicle skips',
+          truncate(
+            skippedUnowned
+              .map((item) => `• ${item.label} (${item.reason || 'skipped'})`)
+              .join('\n'),
+            1020
+          )
+        )
+      );
+    }
   }
 
   if (description) overview.setDescription(description);

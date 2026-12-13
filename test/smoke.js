@@ -526,6 +526,17 @@ function testCatalog() {
   assert.strictEqual(vehicleInventory.vehicleSkippedUnowned, 2);
   assert.strictEqual(vehicleInventory.vehicleSkippedNoPrice, 1);
   assert.strictEqual(vehicleInventory.vehicleSkippedExcluded, 1);
+  assert.strictEqual(vehicleInventory.vehicleSkippedUnownedItems.length, 2);
+  assert.ok(
+    vehicleInventory.vehicleSkippedUnownedItems.some(
+      (item) => item.offerId === 'vehicle-no-mtx' && item.reason === 'no_mtx_price'
+    )
+  );
+  assert.ok(
+    vehicleInventory.vehicleSkippedUnownedItems.some(
+      (item) => item.offerId === 'vehicle-excluded' && item.reason === 'excluded'
+    )
+  );
   assert.ok(
     !vehicleInventory.eligible.some((item) => item.offerId === 'vehicle-no-mtx'),
     'offers without a MtxCurrency price must not be queued'
