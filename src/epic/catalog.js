@@ -239,15 +239,29 @@ function cosmeticGrants(entry) {
   // bundle.
   const seen = new Set();
   const grants = [];
+  const add = (grant) => {
+    if (!grant || !isCosmeticTemplate(grant.templateId)) return;
+    const key = String(grant.templateId);
+    if (seen.has(key)) return;
+    seen.add(key);
+    grants.push(grant);
+  };
   for (const list of [entry?.itemGrants, entry?.additionalGrants]) {
     if (!Array.isArray(list)) continue;
-    for (const grant of list) {
-      if (!grant || !isCosmeticTemplate(grant.templateId)) continue;
-      const key = String(grant.templateId);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      grants.push(grant);
-    }
+    for (const grant of list) add(grant);
+  }
+  // DynamicBundles also describe their contents in dynamicBundleInfo. If Epic
+  // ever omits itemGrants for one of them, using only the grant arrays would
+  // make an unowned bundle look fully owned (or untrackable). The bundle items
+  // are exactly what a purchase grants, so merge them with de-duplication.
+  for (const bundleItem of entry?.dynamicBundleInfo?.bundleItems || []) {
+    const item = bundleItem?.item;
+    if (!item) continue;
+    add({
+      templateId: item.templateId,
+      quantity: item.quantity,
+      attributes: item.attributes
+    });
   }
   return grants;
 }

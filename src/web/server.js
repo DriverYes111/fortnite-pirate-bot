@@ -33,9 +33,12 @@ function createWebServer({ config, state, accounts, client }) {
     const lastCronAgeMs = Number.isFinite(lastCronMs) ? Date.now() - lastCronMs : null;
     // A connected Discord gateway is not enough: if the cron task silently
     // stopped, no claims happen. Treat the loop as stale after four missed
-    // intervals (40 minutes) so the GitHub fallback can take over.
+    // intervals (40 minutes) so the GitHub fallback can take over. An active
+    // cycle is healthy even when it runs long, so the fallback cannot overlap
+    // a slow multi-account run.
     const schedulerHealthy =
       !autoClaim ||
+      Boolean(accountHealth.claiming) ||
       (lastCronAgeMs !== null && lastCronAgeMs <= Math.max(45 * 60 * 1000, intervalMs * 4));
 
     res.status(200).json({

@@ -1049,6 +1049,29 @@ function testCatalog() {
   assert.strictEqual(dynamicFree.eligible[0].tokenFree, false);
   assert.strictEqual(dynamicFree.eligible[0].priceProbe, true);
 
+  // If Epic omits itemGrants, the bundleItems list still describes exactly what
+  // the bundle grants. Missing that fallback would silently skip a claimable
+  // dynamic bundle.
+  const bundleItemsOnly = {
+    ...dynamicBundle,
+    offerId: 'v2:/dynamic-items-only',
+    itemGrants: [],
+    additionalGrants: []
+  };
+  const bundleItemsInventory = buildInventory(
+    {
+      storefronts: [
+        { name: 'BRWeeklyStorefront', catalogEntries: [bundleItemsOnly] }
+      ]
+    },
+    new Set(),
+    { tokenActive: true, tokenUntil: dynamicUntil }
+  );
+  assert.strictEqual(bundleItemsInventory.eligibleCount, 1);
+  assert.strictEqual(bundleItemsInventory.eligible[0].grants.length, 2);
+  assert.strictEqual(bundleItemsInventory.eligible[0].isBundle, true);
+  assert.strictEqual(bundleItemsInventory.eligible[0].tokenFree, true);
+
   const activeProfile = {
     stats: {
       attributes: {
@@ -1452,6 +1475,7 @@ function testHealthServer() {
     lastCronStatus: 'finished',
     lastError: null
   };
+  let claiming = false;
   const app = createWebServer({
     config,
     state,
@@ -1460,7 +1484,7 @@ function testHealthServer() {
         authorized: 3,
         linked: 1,
         unlocked: 1,
-        claiming: false
+        claiming
       })
     },
     client: { isReady: () => false }
@@ -1490,6 +1514,14 @@ function testHealthServer() {
         state.lastCronAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
         const stale = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
         assert.strictEqual(stale.schedulerHealthy, false);
+
+        // A long but still-running cycle must not look stalled, or the GitHub
+        // fallback would overlap it and race the same account.
+        claiming = true;
+        const running = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+        assert.strictEqual(running.claiming, true);
+        assert.strictEqual(running.schedulerHealthy, true);
+        claiming = false;
 
         server.close(resolve);
       } catch (err) {
