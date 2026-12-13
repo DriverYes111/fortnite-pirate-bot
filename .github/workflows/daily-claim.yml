@@ -28,9 +28,12 @@ jobs:
           healthy=false
           # A sleeping Render free service may need 30-90 seconds to wake.
           # Wait long enough that we do not race its startup catch-up claim.
+          # A connected gateway is not enough: if the 10-minute loop itself
+          # stopped (for example a hung cron task), the fallback must take over.
           for attempt in 1 2 3 4 5 6; do
             if body=$(curl -fsS --max-time 20 https://fortnite-pirate-bot.onrender.com/health); then
-              if printf '%s' "$body" | grep -q '"discord":"ready"'; then
+              if printf '%s' "$body" | grep -q '"discord":"ready"' &&
+                 printf '%s' "$body" | grep -q '"schedulerHealthy":true'; then
                 healthy=true
                 break
               fi

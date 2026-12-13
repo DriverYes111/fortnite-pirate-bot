@@ -1403,8 +1403,8 @@ function testHealthServer() {
     nextClaimAt: null,
     lastClaimAt: null,
     lastClaim: null,
-    lastCronAt: null,
-    lastCronStatus: null,
+    lastCronAt: new Date().toISOString(),
+    lastCronStatus: 'finished',
     lastError: null
   };
   const app = createWebServer({
@@ -1438,6 +1438,13 @@ function testHealthServer() {
           unlocked: 1
         });
         assert.strictEqual(body.claimCycle.everyMinutes, 10);
+        assert.strictEqual(body.schedulerHealthy, true);
+
+        // A connected gateway with a dead cron loop is still unhealthy; the
+        // GitHub fallback uses this flag to take over.
+        state.lastCronAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+        const stale = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+        assert.strictEqual(stale.schedulerHealthy, false);
 
         server.close(resolve);
       } catch (err) {

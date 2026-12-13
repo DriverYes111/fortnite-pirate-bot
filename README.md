@@ -429,7 +429,7 @@ Stopping the task also stops the bot process. Starting it brings the bot back in
 
 ### Option E — GitHub Actions (free scheduled fallback)
 
-The repo includes `.github/workflows/daily-claim.yml`. Every six hours (00:05, 06:05, 12:05, 18:05 UTC) it first checks `https://fortnite-pirate-bot.onrender.com/health`. If Render reports `"discord":"ready"`, the fallback skips, so it cannot duplicate the 10-minute loop's purchases. If Render is unhealthy, GitHub runs one owner claim, restores the owner vault from its DM backup, and DMs the summary. This is a scheduled claimer, not a live Discord gateway: slash commands only respond while the Render/PC bot is running.
+The repo includes `.github/workflows/daily-claim.yml`. Every six hours (00:05, 06:05, 12:05, 18:05 UTC) it first checks `https://fortnite-pirate-bot.onrender.com/health`. It skips only when Render reports both `"discord":"ready"` and a fresh `"schedulerHealthy":true` heartbeat. A connected gateway with a stopped 10-minute loop is treated as unhealthy, so the fallback takes over instead of silently missing claims. If Render is unhealthy, GitHub runs one owner claim, restores the owner vault from its DM backup, and DMs the summary. This is a scheduled claimer, not a live Discord gateway: slash commands only respond while the Render/PC bot is running.
 
 - Secrets: `BOT_ENV_B64` only.
 - Run manually: **Actions → Fallback Pirate Shop claim → Run workflow**.
