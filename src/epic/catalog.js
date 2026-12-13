@@ -102,9 +102,17 @@ function dynamicBundlePrice(entry) {
   // Mtx placeholders (finalPrice -1) still fall through to the personalized
   // dynamicBundleInfo price.
   const prices = Array.isArray(entry?.prices) ? entry.prices : [];
-  if (prices.some((price) => price?.currencyType && price.currencyType !== 'MtxCurrency')) {
-    return null;
-  }
+  // Compare currency casing loosely: Epic has returned both "MtxCurrency" and
+  // "mtxcurrency" for the same field. A placeholder with an empty currency type
+  // must not hide the personalized bundle price, but a genuine non-Mtx price
+  // (for example RealMoney) still must.
+  const nonMtxPrice = prices.some((price) => {
+    const currency = String(price?.currencyType || '')
+      .trim()
+      .toLowerCase();
+    return currency.length > 0 && currency !== 'mtxcurrency';
+  });
+  if (nonMtxPrice) return null;
   if (String(info.currencyType || '').toLowerCase() !== 'mtxcurrency') return null;
 
   // discountedBasePrice is personalized: Epic subtracts the value of items the

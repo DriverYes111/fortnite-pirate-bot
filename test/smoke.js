@@ -601,6 +601,22 @@ function testCatalog() {
     }),
     null
   );
+  // Currency casing must not hide a dynamic bundle. Epic has returned both
+  // spellings for the same field, and an empty placeholder must fall through.
+  assert.strictEqual(
+    getMtxPrice({
+      prices: [{ currencyType: 'mtxcurrency', finalPrice: -1 }],
+      dynamicBundleInfo: { currencyType: 'MtxCurrency', discountedBasePrice: 900 }
+    }).finalPrice,
+    900
+  );
+  assert.strictEqual(
+    getMtxPrice({
+      prices: [{ currencyType: ' MtxCurrency ', finalPrice: -1 }],
+      dynamicBundleInfo: { currencyType: 'MtxCurrency', discountedBasePrice: 700 }
+    }).finalPrice,
+    700
+  );
 
   // Epic occasionally lists bonuses in additionalGrants instead of itemGrants.
   // They must count toward ownership, or a free bundle whose main items are
