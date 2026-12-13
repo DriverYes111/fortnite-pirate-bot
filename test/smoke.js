@@ -563,6 +563,21 @@ function testCatalog() {
     }).finalPrice,
     0
   );
+  // An invalid Mtx placeholder must not hide the personalized bundle price.
+  assert.strictEqual(
+    getMtxPrice({
+      prices: [{ currencyType: 'MtxCurrency', finalPrice: -1 }],
+      dynamicBundleInfo: { currencyType: 'MtxCurrency', discountedBasePrice: 600 }
+    }).finalPrice,
+    600
+  );
+  assert.strictEqual(
+    isDynamicBundlePriced({
+      prices: [{ currencyType: 'MtxCurrency', finalPrice: -1 }],
+      dynamicBundleInfo: { currencyType: 'MtxCurrency', discountedBasePrice: 600 }
+    }),
+    true
+  );
   // An explicit RealMoney price list must win over dynamicBundleInfo.
   assert.strictEqual(
     getMtxPrice({

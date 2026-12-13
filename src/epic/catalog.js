@@ -98,7 +98,13 @@ function flattenOffers(catalog) {
 function dynamicBundlePrice(entry) {
   const info = entry?.dynamicBundleInfo;
   if (!info || typeof info !== 'object') return null;
-  if (Array.isArray(entry?.prices) && entry.prices.length > 0) return null;
+  // A real-money price list means the offer is not an Mtx purchase. Invalid
+  // Mtx placeholders (finalPrice -1) still fall through to the personalized
+  // dynamicBundleInfo price.
+  const prices = Array.isArray(entry?.prices) ? entry.prices : [];
+  if (prices.some((price) => price?.currencyType && price.currencyType !== 'MtxCurrency')) {
+    return null;
+  }
   if (String(info.currencyType || '').toLowerCase() !== 'mtxcurrency') return null;
 
   // discountedBasePrice is personalized: Epic subtracts the value of items the
@@ -136,10 +142,16 @@ function dynamicBundlePrice(entry) {
 // dynamicBundleInfo. The purchase path uses this to treat an Epic price
 // rejection as "unavailable" instead of a dangerous safety stop.
 function isDynamicBundlePriced(entry) {
-  return (
-    Boolean(entry?.dynamicBundleInfo) &&
-    !(Array.isArray(entry?.prices) && entry.prices.length > 0)
-  );
+  if (!entry?.dynamicBundleInfo) return false;
+  const prices = Array.isArray(entry?.prices) ? entry.prices : [];
+  return !prices.some((price) => {
+    if (price?.currencyType !== 'MtxCurrency') return false;
+    if (price.finalPrice === null || price.finalPrice === undefined || price.finalPrice === '') {
+      return false;
+    }
+    const finalPrice = Number(price.finalPrice);
+    return Number.isFinite(finalPrice) && finalPrice >= 0;
+  });
 }
 
 function getMtxPrice(entry) {
