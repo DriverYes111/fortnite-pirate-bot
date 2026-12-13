@@ -7,6 +7,32 @@ const CATCHUP_TIMEOUT_MS = 30 * 60 * 1000;
 const DUPLICATE_WINDOW_MS = 30 * 1000;
 const MAX_CATCHUPS_PER_DRAIN = 3;
 
+// node-cron v3 has no getNextRun(), so compute the next fire time for the
+// minute-list schedule this bot uses (for example "1,11,21,31,41,51 * * * *").
+// Other cron shapes return null and /health keeps its estimate.
+function nextScheduledMinute(expression, from = new Date()) {
+  const parts = String(expression || '').trim().split(/\s+/);
+  if (parts.length !== 5) return null;
+  if (parts.slice(1).some((part) => part !== '*')) return null;
+
+  const minutes = new Set();
+  for (const piece of parts[0].split(',')) {
+    const value = Number(piece);
+    if (!Number.isInteger(value) || value < 0 || value > 59) return null;
+    minutes.add(value);
+  }
+  if (minutes.size === 0) return null;
+
+  const next = new Date(from.getTime());
+  next.setUTCSeconds(0, 0);
+  next.setUTCMinutes(next.getUTCMinutes() + 1);
+  for (let step = 0; step < 24 * 60; step += 1) {
+    if (minutes.has(next.getUTCMinutes())) return next;
+    next.setUTCMinutes(next.getUTCMinutes() + 1);
+  }
+  return null;
+}
+
 // The shop can add free offers at any time; checking only at 00:00 UTC is why
 // offers were missed. This scheduler runs a full, non-overlapping claim cycle
 // every CLAIM_INTERVAL_MINUTES (10 by default).
@@ -22,14 +48,10 @@ function startClaimScheduler({ accounts, config, state }) {
   let catchUpTask = null;
 
   const syncNextRun = () => {
-    try {
-      const next = task?.getNextRun?.();
-      if (next instanceof Date && !Number.isNaN(next.getTime())) {
-        state.nextCronAt = next.toISOString();
-        state.nextClaimAt = state.nextCronAt;
-      }
-    } catch {
-      // /health keeps its previous estimate if node-cron cannot report a time.
+    const next = nextScheduledMinute(config.claim.cronSchedule);
+    if (next) {
+      state.nextCronAt = next.toISOString();
+      state.nextClaimAt = state.nextCronAt;
     }
   };
 
@@ -140,7 +162,11 @@ function startClaimScheduler({ accounts, config, state }) {
   };
 
   const intervalMs = config.claim.intervalMinutes * 60 * 1000;
-  state.nextCronAt = new Date(Date.now() + intervalMs).toISOString();
+  const firstRun = nextScheduledMinute(config.claim.cronSchedule);
+  state.nextCronAt = firstRun
+    ? firstRun.toISOString()
+    : new Date(Date.now() + intervalMs).toISOString();
+  state.nextClaimAt = state.nextCronAt;
 
   task = cron.schedule(
     config.claim.cronSchedule,
@@ -164,4 +190,4 @@ function startClaimScheduler({ accounts, config, state }) {
   };
 }
 
-module.exports = { startClaimScheduler };
+module.exports = { startClaimScheduler, nextScheduledMinute };

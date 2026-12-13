@@ -46,7 +46,7 @@ const {
   parseVaultMessage
 } = require(path.join(SRC, 'vault'));
 const { AccountManager } = require(path.join(SRC, 'accounts'));
-const { startClaimScheduler } = require(path.join(SRC, 'claim', 'scheduler'));
+const { startClaimScheduler, nextScheduledMinute } = require(path.join(SRC, 'claim', 'scheduler'));
 const { commandData } = require(path.join(SRC, 'discord', 'commands'));
 
 function testSecrets() {
@@ -175,6 +175,33 @@ async function testAccounts() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+function testDailyDigestDecision() {
+  const manager = Object.create(AccountManager.prototype);
+  manager.config = { claim: { dailyDigest: true } };
+  const entry = {
+    lastDigestDate: null,
+    lastFailureSignature: null,
+    lastFailureNoticeAt: 0,
+    lastErrorNoticeAt: 0
+  };
+  const silent = { status: 'nothing_to_claim', claimed: [], failed: [] };
+
+  // The digest date is not consumed until a delivery actually succeeds.
+  assert.strictEqual(manager._shouldNotify(entry, silent, false), 'digest');
+  assert.strictEqual(entry.lastDigestDate, null);
+  entry.lastDigestDate = manager._todayUtc();
+  assert.strictEqual(manager._shouldNotify(entry, silent, false), false);
+
+  const failure = {
+    status: 'partial',
+    claimed: [],
+    failed: [{ offerId: 'bad-offer' }]
+  };
+  assert.strictEqual(manager._shouldNotify(entry, failure, false), 'direct');
+  assert.strictEqual(manager._shouldNotify(entry, failure, false), false);
+  assert.strictEqual(manager._shouldNotify(entry, failure, true), 'direct');
+}
+
 async function testAccountCycleBusyRetry() {
   const config = {
     dataDir: os.tmpdir(),
@@ -211,6 +238,20 @@ async function testAccountCycleBusyRetry() {
 }
 
 async function testSchedulerCatchUp() {
+  assert.strictEqual(
+    nextScheduledMinute(
+      '1,11,21,31,41,51 * * * *',
+      new Date('2026-12-13T20:35:31.775Z')
+    ).toISOString(),
+    '2026-12-13T20:41:00.000Z'
+  );
+  assert.strictEqual(
+    nextScheduledMinute('1,11,21,31,41,51 * * * *', new Date('2026-12-13T20:41:00.000Z'))
+      .toISOString(),
+    '2026-12-13T20:51:00.000Z'
+  );
+  assert.strictEqual(nextScheduledMinute('*/10 * * * *'), null);
+
   const calls = [];
   let busy = true;
   const accounts = {
@@ -1100,6 +1141,7 @@ async function main() {
   testSecrets();
   testVault();
   await testAccounts();
+  testDailyDigestDecision();
   await testAccountCycleBusyRetry();
   await testSchedulerCatchUp();
   await testDiscordRestore();

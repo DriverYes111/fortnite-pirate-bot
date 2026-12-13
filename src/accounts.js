@@ -596,22 +596,19 @@ class AccountManager {
   }
 
   _shouldNotify(entry, summary, force) {
-    if (force) return true;
+    if (force) return 'direct';
     if (summary.status === 'dry_run') return false;
 
     const now = Date.now();
+    // The daily digest date is only marked after a successful delivery, so a
+    // Discord outage cannot silently consume the one digest for the day.
     const daily = () => {
       if (!this.config.claim.dailyDigest) return false;
-      const today = this._todayUtc();
-      if (entry.lastDigestDate !== today) {
-        entry.lastDigestDate = today;
-        return true;
-      }
-      return false;
+      return entry.lastDigestDate !== this._todayUtc() ? 'digest' : false;
     };
 
     // Real progress is always worth a DM.
-    if (summary.claimed.length > 0) return true;
+    if (summary.claimed.length > 0) return 'direct';
 
     // Persistent failures (for example one bad offer) must not DM every
     // 10 minutes. Notify when the failure set changes, or at most hourly.
@@ -626,7 +623,7 @@ class AccountManager {
       if (changed || cooldownPassed) {
         entry.lastFailureSignature = signature;
         entry.lastFailureNoticeAt = now;
-        return true;
+        return 'direct';
       }
       return daily();
     }
@@ -634,7 +631,7 @@ class AccountManager {
     if (summary.status === 'error') {
       if (now - entry.lastErrorNoticeAt >= 60 * 60 * 1000) {
         entry.lastErrorNoticeAt = now;
-        return true;
+        return 'direct';
       }
       return daily();
     }
@@ -775,7 +772,8 @@ class AccountManager {
       logger.warn('Could not record a claim run', { error: err.message });
     }
 
-    if (this._shouldNotify(entry, summary, force)) {
+    const notification = this._shouldNotify(entry, summary, force);
+    if (notification) {
       try {
         const delivery = await deliverPayload({
           client: this.client,
@@ -787,6 +785,8 @@ class AccountManager {
 
         if (!delivery.sent) {
           logger.warn('Claim summary delivery failed', { error: delivery.error });
+        } else if (notification === 'digest') {
+          entry.lastDigestDate = this._todayUtc();
         }
       } catch (err) {
         logger.warn('Claim summary delivery failed', { error: err.message });
