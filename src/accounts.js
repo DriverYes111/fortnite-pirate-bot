@@ -61,6 +61,11 @@ class AccountManager {
     this.entries = new Map();
     this.cycle = null;
     this.started = false;
+    // A transient Discord REST failure during startup restore must not leave
+    // the owner vault missing until the next deploy. Retry a few times before
+    // giving up; tests shorten these delays.
+    this.restoreRetryDelaysMs = [2000, 5000];
+    this.restoreFailed = new Set();
 
     for (const discordId of config.discord.authorizedIds) {
       const entry = this._newEntry(discordId);
@@ -83,6 +88,10 @@ class AccountManager {
       linkedAt: null,
       clientId: null,
       vaultMessageId: null,
+      // Bumped whenever the vault identity changes (login/logout/delete). A
+      // slow startup restore checks this before overwriting, so it cannot
+      // clobber a vault the user just created.
+      linkVersion: 0,
       lastLockedNoticeAt: 0,
       lastDigestDate: null,
       lastFailureSignature: null,
@@ -279,6 +288,53 @@ class AccountManager {
     return null;
   }
 
+  async _restoreEntryFromDiscord(entry) {
+    const version = entry.linkVersion;
+    const user = await this.client.users.fetch(entry.discordId);
+    const dm = await user.createDM();
+    const message = await this._findVaultMessage(dm, entry.discordId);
+
+    // A /login, /logout, or /login force:true may have completed while the
+    // Discord request was in flight. Never overwrite that newer vault with an
+    // older DM backup.
+    if (entry.linkVersion !== version) return;
+
+    if (!message) {
+      entry.vaultMessageId = null;
+      return;
+    }
+
+    const remote = parseVaultMessage(message.content, entry.discordId);
+    if (!remote) return;
+
+    entry.vaultMessageId = message.id;
+    let local = null;
+    try {
+      local = entry.vault.getEnvelope();
+    } catch (err) {
+      logger.warn('Could not read the local vault', errorInfo(err));
+    }
+
+    // The DM message is the durable copy. A local file is either the same
+    // envelope or a just-migrated legacy secret that may be stale (Render
+    // recreates data/secrets.json from an old env var on every boot), so the
+    // DM copy always wins unless every encrypted field is identical. Do not
+    // trust updatedAt alone: two envelopes can share a millisecond.
+    const sameEnvelope =
+      local &&
+      local.v === remote.v &&
+      local.alg === remote.alg &&
+      local.iv === remote.iv &&
+      local.tag === remote.tag &&
+      local.data === remote.data;
+
+    if (!sameEnvelope) {
+      entry.vault.setEnvelope(remote);
+      entry.linked = true;
+      logger.info('Restored an encrypted Epic vault from a Discord DM backup.');
+    }
+  }
+
   async restoreFromDiscord() {
     const ready = await waitForReady(this.client, 60000);
     if (!ready) {
@@ -287,46 +343,23 @@ class AccountManager {
     }
 
     for (const entry of this.entries.values()) {
-      try {
-        const user = await this.client.users.fetch(entry.discordId);
-        const dm = await user.createDM();
-        const message = await this._findVaultMessage(dm, entry.discordId);
-        if (!message) {
-          entry.vaultMessageId = null;
-          continue;
-        }
-
-        const remote = parseVaultMessage(message.content, entry.discordId);
-        if (!remote) continue;
-
-        entry.vaultMessageId = message.id;
-        let local = null;
+      let lastError = null;
+      for (let attempt = 0; attempt <= this.restoreRetryDelaysMs.length; attempt += 1) {
+        if (attempt > 0) await sleep(this.restoreRetryDelaysMs[attempt - 1]);
         try {
-          local = entry.vault.getEnvelope();
+          await this._restoreEntryFromDiscord(entry);
+          lastError = null;
+          break;
         } catch (err) {
-          logger.warn('Could not read the local vault', errorInfo(err));
+          lastError = err;
         }
+      }
 
-        // The DM message is the durable copy. A local file is either the same
-        // envelope or a just-migrated legacy secret that may be stale (Render
-        // recreates data/secrets.json from an old env var on every boot), so
-        // the DM copy always wins unless every encrypted field is identical.
-        // Do not trust updatedAt alone: two envelopes can share a millisecond.
-        const sameEnvelope =
-          local &&
-          local.v === remote.v &&
-          local.alg === remote.alg &&
-          local.iv === remote.iv &&
-          local.tag === remote.tag &&
-          local.data === remote.data;
-
-        if (!sameEnvelope) {
-          entry.vault.setEnvelope(remote);
-          entry.linked = true;
-          logger.info('Restored an encrypted Epic vault from a Discord DM backup.');
-        }
-      } catch (err) {
-        logger.warn('Could not restore a vault from Discord DMs', errorInfo(err));
+      if (lastError) {
+        this.restoreFailed.add(entry.discordId);
+        logger.warn('Could not restore a vault from Discord DMs', errorInfo(lastError));
+      } else {
+        this.restoreFailed.delete(entry.discordId);
       }
     }
 
@@ -352,6 +385,10 @@ class AccountManager {
     }
 
     await this.ensureBackups();
+  }
+
+  hasPendingRestores() {
+    return this.restoreFailed.size > 0;
   }
 
   async ensureBackups() {
@@ -461,6 +498,8 @@ class AccountManager {
       }
     }
 
+    // Invalidate any startup restore that is still in flight.
+    entry.linkVersion += 1;
     this._attachVault(entry, key);
     entry.vault.save(record);
 
@@ -543,6 +582,8 @@ class AccountManager {
     if (!entry.linked) throw new NotLinkedError();
     if (!this.isUnlocked(discordId)) throw new VaultLockedError();
 
+    // A logout must not be undone by a startup restore that is mid-flight.
+    entry.linkVersion += 1;
     const result = await entry.tokenManager.logout();
     await entry.vault.flush();
 
@@ -565,6 +606,7 @@ class AccountManager {
   async deleteLocked(discordId) {
     const entry = this.entry(discordId);
     if (!entry.linked) throw new NotLinkedError();
+    entry.linkVersion += 1;
     if (this.isUnlocked(discordId)) {
       throw new Error('This vault is unlocked. Use /logout to revoke the Epic login properly.');
     }

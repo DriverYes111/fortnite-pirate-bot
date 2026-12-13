@@ -406,6 +406,154 @@ async function testColdRestore() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+async function testRestoreRetry() {
+  // A transient Discord failure at startup must not leave the owner vault
+  // missing until the next deploy. The restore retries before giving up.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pirate-restore-retry-test-'));
+  const masterKey = crypto.randomBytes(32);
+  const ownerId = '666666666666666666';
+  const config = {
+    dataDir: dir,
+    secretsFile: path.join(dir, 'secrets.json'),
+    masterKey,
+    discord: { ownerId, authorizedIds: [ownerId] },
+    claim: { lockedReminderHours: 6 }
+  };
+  const ownerKey = deriveOwnerKey(masterKey);
+  const record = {
+    accountId: 'a'.repeat(32),
+    deviceId: 'b'.repeat(32),
+    secret: 'c'.repeat(32),
+    clientId: 'ec684b8c687f479fadea3cb2ad83f5c6',
+    displayName: 'Retry Restore',
+    linkedAt: new Date().toISOString()
+  };
+  const message = {
+    id: '900000000000000003',
+    content: vaultMessageContent(ownerId, encryptRecord(record, ownerKey))
+  };
+  const dm = {
+    messages: {
+      fetch: async () => new Collection([[message.id, message]])
+    }
+  };
+  let fetches = 0;
+  const client = {
+    isReady: () => true,
+    users: {
+      fetch: async () => {
+        fetches += 1;
+        if (fetches < 3) throw new Error('temporary Discord failure');
+        return { createDM: async () => dm };
+      }
+    }
+  };
+
+  const accounts = new AccountManager({ client, config, state: {} });
+  accounts.restoreRetryDelaysMs = [0, 0];
+  await accounts.initializeLocal();
+  await accounts.restoreFromDiscord();
+
+  assert.strictEqual(fetches, 3);
+  assert.strictEqual(accounts.isUnlocked(ownerId), true);
+  assert.strictEqual(accounts.getAccountSummary(ownerId).displayName, 'Retry Restore');
+  assert.strictEqual(accounts.hasPendingRestores(), false);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+async function testRestoreFailureIsTracked() {
+  // After all retries fail, the manager must expose the pending restore so the
+  // process can schedule another attempt instead of silently missing claims.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pirate-restore-fail-test-'));
+  const masterKey = crypto.randomBytes(32);
+  const ownerId = '888888888888888888';
+  const config = {
+    dataDir: dir,
+    secretsFile: path.join(dir, 'secrets.json'),
+    masterKey,
+    discord: { ownerId, authorizedIds: [ownerId] },
+    claim: { lockedReminderHours: 6 }
+  };
+  const accounts = new AccountManager({
+    client: {
+      isReady: () => true,
+      users: {
+        fetch: async () => {
+          throw new Error('Discord unavailable');
+        }
+      }
+    },
+    config,
+    state: {}
+  });
+  accounts.restoreRetryDelaysMs = [0, 0];
+
+  await accounts.initializeLocal();
+  await accounts.restoreFromDiscord();
+
+  assert.strictEqual(accounts.hasPendingRestores(), true);
+  assert.strictEqual(accounts.isLinked(ownerId), false);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+async function testRestoreDoesNotClobberNewLogin() {
+  // If a user links while a startup restore is waiting on Discord, the restore
+  // must detect the newer vault and not overwrite it with the old DM backup.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pirate-restore-race-test-'));
+  const masterKey = crypto.randomBytes(32);
+  const ownerId = '777777777777777777';
+  const config = {
+    dataDir: dir,
+    secretsFile: path.join(dir, 'secrets.json'),
+    masterKey,
+    discord: { ownerId, authorizedIds: [ownerId] },
+    claim: { lockedReminderHours: 6 }
+  };
+  const ownerKey = deriveOwnerKey(masterKey);
+  const record = {
+    accountId: 'd'.repeat(32),
+    deviceId: 'e'.repeat(32),
+    secret: 'f'.repeat(32),
+    clientId: 'ec684b8c687f479fadea3cb2ad83f5c6',
+    displayName: 'Old Backup',
+    linkedAt: new Date().toISOString()
+  };
+  const message = {
+    id: '900000000000000004',
+    content: vaultMessageContent(ownerId, encryptRecord(record, ownerKey))
+  };
+  const dm = {
+    messages: {
+      fetch: async () => new Collection([[message.id, message]])
+    }
+  };
+
+  const accounts = new AccountManager({
+    client: {
+      isReady: () => true,
+      users: {
+        fetch: async () => {
+          accounts.entry(ownerId).linkVersion += 1;
+          return { createDM: async () => dm };
+        }
+      }
+    },
+    config,
+    state: {}
+  });
+  accounts.restoreRetryDelaysMs = [0, 0];
+
+  await accounts.initializeLocal();
+  await accounts.restoreFromDiscord();
+
+  assert.strictEqual(accounts.isLinked(ownerId), false);
+  assert.strictEqual(fs.existsSync(path.join(dir, 'accounts', `${ownerId}.json`)), false);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 function testCommands() {
   const names = commandData.map((command) => command.toJSON().name);
   for (const name of [
@@ -1541,6 +1689,9 @@ async function main() {
   await testSchedulerCatchUp();
   await testDiscordRestore();
   await testColdRestore();
+  await testRestoreRetry();
+  await testRestoreFailureIsTracked();
+  await testRestoreDoesNotClobberNewLogin();
   testCommands();
   testCatalog();
   await testClaimRunnerFreeOffers();

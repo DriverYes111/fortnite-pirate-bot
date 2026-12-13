@@ -96,6 +96,42 @@ async function onReady(readyClient) {
     logger.error('Account initialization failed; continuing with local vaults', errorInfo(err));
   }
 
+  // A transient Discord REST failure can leave a vault unrestored at startup.
+  // Without this retry the owner would miss every claim until the next deploy.
+  if (accounts.hasPendingRestores?.()) {
+    let attempt = 0;
+    const retryRestore = async () => {
+      const before = accounts.getHealthSummary();
+      try {
+        await accounts.restoreFromDiscord();
+      } catch (err) {
+        logger.warn('Vault restore retry failed', errorInfo(err));
+      }
+
+      if (!accounts.hasPendingRestores()) {
+        const after = accounts.getHealthSummary();
+        logger.info('Encrypted vault restore retry succeeded.');
+        if (after.unlocked > before.unlocked && scheduler?.runNow) {
+          scheduler
+            .runNow('startup-restore')
+            .catch((err) => logger.error('Post-restore claim cycle failed', errorInfo(err)));
+        }
+        return;
+      }
+
+      attempt += 1;
+      if (attempt >= 3) {
+        logger.error(
+          'Vault restore still failing after retries; automatic claims stay paused until the next restart.'
+        );
+        return;
+      }
+      setTimeout(retryRestore, attempt === 1 ? 5 * 60 * 1000 : 15 * 60 * 1000).unref();
+    };
+    setTimeout(retryRestore, 5 * 60 * 1000).unref();
+    logger.warn('Some encrypted vaults could not be restored; a retry is scheduled.');
+  }
+
   const health = accounts.getHealthSummary();
   const lastActivityMs = new Date(
     state.lastCycleAt || state.lastClaimAt || 0
