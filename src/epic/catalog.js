@@ -90,27 +90,40 @@ function flattenOffers(catalog) {
 
 function getMtxPrice(entry) {
   const prices = Array.isArray(entry?.prices) ? entry.prices : [];
-  return prices.find((price) => price?.currencyType === 'MtxCurrency') || null;
+  const valid = prices.filter((price) => {
+    if (price?.currencyType !== 'MtxCurrency') return false;
+    if (price.finalPrice === null || price.finalPrice === undefined || price.finalPrice === '') {
+      return false;
+    }
+    const finalPrice = Number(price.finalPrice);
+    return Number.isFinite(finalPrice) && finalPrice >= 0;
+  });
+  if (valid.length === 0) return null;
+  // Prefer an explicit 0-price entry if Epic returns more than one Mtx price.
+  // A missing/negative price is not a purchasable price and must not make a
+  // paid offer look free.
+  return valid.find((price) => Number(price.finalPrice) === 0) || valid[0];
 }
 
-const NON_COSMETIC_ATHENA = /^Athena(Quest|Challenge|BattlePass|Account|Resource|Token|Currency)/;
+const NON_COSMETIC_ATHENA = /^athena(quest|challenge|battlepass|account|resource|token|currency)/i;
 
 // Rocket Racing / vehicle cosmetics use their own backend prefixes instead of
 // Athena*. They are sold in the Item Shop and are covered by Pirate Shop
 // Access, but the old allowlist dropped them before they reached the queue.
 const VEHICLE_COSMETIC_PREFIX =
-  /^(CarBody|CarSkin|CarDecal|Wheel|Booster|Boost|DriftTrail)(_|$)/;
+  /^(carbody|carskin|cardecal|wheel|booster|boost|drifttrail)(_|$)/i;
 
 function isVehicleCosmeticPrefix(prefix) {
+  const value = String(prefix || '').toLowerCase();
   if (
-    prefix === 'Vehicle' ||
-    prefix === 'VehicleCosmetic' ||
-    prefix === 'VehicleCosmetics' ||
-    prefix.startsWith('VehicleCosmetics_')
+    value === 'vehicle' ||
+    value === 'vehiclecosmetic' ||
+    value === 'vehiclecosmetics' ||
+    value.startsWith('vehiclecosmetics_')
   ) {
     return true;
   }
-  return VEHICLE_COSMETIC_PREFIX.test(prefix);
+  return VEHICLE_COSMETIC_PREFIX.test(value);
 }
 
 function isVehicleCosmeticTemplate(templateId) {
@@ -131,9 +144,10 @@ function isCosmeticTemplate(templateId) {
   if (colon === -1) return isVehicleCosmeticPrefix(value);
 
   const prefix = value.slice(0, colon);
-  if (prefix.startsWith('Athena')) return !NON_COSMETIC_ATHENA.test(prefix);
-  if (prefix.startsWith('Sparks')) return true;
-  if (prefix.startsWith('Cosmetic')) return true;
+  const lower = prefix.toLowerCase();
+  if (lower.startsWith('athena')) return !NON_COSMETIC_ATHENA.test(lower);
+  if (lower.startsWith('sparks')) return true;
+  if (lower.startsWith('cosmetic')) return true;
   return isVehicleCosmeticPrefix(prefix);
 }
 
@@ -157,7 +171,7 @@ function offerLabel(entry) {
   label = String(label)
     .replace(/^\[[^\]]*\]\s*/, '')
     .replace(/^\d+\s*x\s*/i, '')
-    .replace(/\s+for\s+[\d,.]+\s+(?:MtxCurrency|RealMoney).*$/i, '')
+    .replace(/\s+for\s+-?[\d,.]+\s+(?:MtxCurrency|RealMoney).*$/i, '')
     .trim();
 
   if (!label || /^v2:/i.test(label)) {
@@ -185,12 +199,12 @@ function isBundleOffer(entry) {
 }
 
 const TOKEN_SHOP_STOREFRONTS = new Set([
-  'BRWeeklyStorefront',
-  'BRDailyStorefront',
-  'BRSpecialDaily',
-  'BRSpecialFeatured',
-  'BRStandaloneStorefront',
-  'CommunityVoteWinners'
+  'brweeklystorefront',
+  'brdailystorefront',
+  'brspecialdaily',
+  'brspecialfeatured',
+  'brstandalonestorefront',
+  'communityvotewinners'
 ]);
 
 function buildInventory(catalog, ownedTemplateIds, options = {}) {
@@ -213,6 +227,11 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
   let vehicleSkippedNoPrice = 0;
   let vehicleSkippedExcluded = 0;
   const vehicleSkippedUnownedItems = [];
+  // Paid cosmetic offers that are not in any recognized token storefront. This
+  // is a diagnostic only: recognize new storefronts deliberately instead of
+  // buying everything with a cosmetic grant.
+  let uncoveredCosmeticOffers = 0;
+  const uncoveredCosmeticItems = [];
 
   for (const entry of offers) {
     const price = getMtxPrice(entry);
@@ -229,8 +248,13 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     );
     if (hasVehicleGrant) vehicleOffers += 1;
     const inTokenShop =
-      hasVehicleGrant || storefronts.some((name) => TOKEN_SHOP_STOREFRONTS.has(name));
-    const excludedFromToken = meta.get('DelilahShopExcluded') === 'true';
+      hasVehicleGrant ||
+      storefronts.some((name) => TOKEN_SHOP_STOREFRONTS.has(String(name).toLowerCase()));
+    const excludedFromToken = [...meta.entries()].some(
+      ([key, value]) =>
+        String(key).toLowerCase() === 'delilahshopexcluded' &&
+        String(value).toLowerCase() === 'true'
+    );
 
     if (price) mtxOffers.push(entry);
 
@@ -249,6 +273,30 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
       price.currencyType === 'MtxCurrency';
 
     if (!actualZeroPrice && !tokenCovered) {
+      if (
+        price &&
+        grants.length > 0 &&
+        !inTokenShop &&
+        !excludedFromToken
+      ) {
+        const unowned = grants.filter(
+          (grant) => grant.templateId && !owned.has(grant.templateId)
+        );
+        if (unowned.length > 0) {
+          uncoveredCosmeticOffers += 1;
+          if (uncoveredCosmeticItems.length < 10) {
+            uncoveredCosmeticItems.push({
+              offerId: entry.offerId,
+              label: offerLabel(entry),
+              storefronts,
+              unownedGrants: unowned
+                .map((grant) => grant.templateId)
+                .slice(0, 8)
+            });
+          }
+        }
+      }
+
       if (hasVehicleGrant) {
         vehicleSkipped += 1;
         if (!price) vehicleSkippedNoPrice += 1;
@@ -266,7 +314,9 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
                 ? 'no_mtx_price'
                 : excludedFromToken
                   ? 'excluded'
-                  : 'uncovered',
+                  : tokenActive
+                    ? 'uncovered'
+                    : 'token_inactive',
               unownedGrants: unownedVehicleGrants
                 .map((grant) => grant.templateId)
                 .slice(0, 8)
@@ -344,6 +394,8 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     eligibleCount: eligible.length,
     ownedCount: ownedEligible.length,
     zeroPriceCosmeticCount: eligible.length + ownedEligible.length,
+    naturalFreeEligibleCount: eligible.filter((item) => !item.tokenFree).length,
+    tokenCoveredEligibleCount: eligible.filter((item) => item.tokenFree).length,
     tokenCoveredCount: tokenCoveredOffers.length,
     vehicleOffers,
     vehicleEligible,
@@ -352,7 +404,9 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     vehicleSkippedUnowned,
     vehicleSkippedNoPrice,
     vehicleSkippedExcluded,
-    vehicleSkippedUnownedItems
+    vehicleSkippedUnownedItems,
+    uncoveredCosmeticOffers,
+    uncoveredCosmeticItems
   };
 }
 
@@ -361,7 +415,7 @@ function pirateTokenItems(commonCoreProfile) {
 
   for (const item of itemList(commonCoreProfile)) {
     const templateId = String(item?.templateId || '');
-    const match = templateId.match(/^Token:delilahshoptoken(2026|2027)$/i);
+    const match = templateId.match(/^Token:delilahshoptoken(\d{4})$/i);
     if (!match) continue;
 
     tokens.push({
@@ -464,7 +518,7 @@ function detectPirateStatus(commonCoreProfile, inventory) {
     .filter(Boolean)
     .map((value) => new Date(value))
     .filter((date) => !Number.isNaN(date.getTime()));
-  const expiration = expirationCandidates.length
+  let expiration = expirationCandidates.length
     ? new Date(Math.max(...expirationCandidates.map((date) => date.getTime()))).toISOString()
     : null;
 
@@ -483,6 +537,17 @@ function detectPirateStatus(commonCoreProfile, inventory) {
   const paidRatio = mtxOfferCount > 0 ? paidButFreeCount / mtxOfferCount : 0;
   const activeFromPricing = mtxOfferCount > 0 && (freeRatio > 0.5 || paidRatio > 0.5);
 
+  // Pricing can prove the token is active even when the profile override is
+  // missing, but a past expiration date cannot. Do not display a misleading
+  // "active until <past>" date; the runner supplies a short claim grace period.
+  if (
+    activeFromPricing &&
+    expiration &&
+    new Date(expiration).getTime() <= Date.now()
+  ) {
+    expiration = null;
+  }
+
   const itemExpiry = itemExpiration ? new Date(itemExpiration) : null;
   const activeFromProfile = Boolean(
     profileStatus.active || (itemExpiry && itemExpiry.getTime() > Date.now())
@@ -490,7 +555,7 @@ function detectPirateStatus(commonCoreProfile, inventory) {
   const active = activeFromPricing || activeFromProfile;
 
   const activatedYears = profileStatus.activatedTokens
-    .map((token) => String(token).match(/delilahshoptoken(2026|2027)/i))
+    .map((token) => String(token).match(/delilahshoptoken(\d{4})/i))
     .filter(Boolean)
     .map((match) => Number(match[1]));
 

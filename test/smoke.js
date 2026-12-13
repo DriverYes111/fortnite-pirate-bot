@@ -21,10 +21,12 @@ const { SecretsStore } = require(path.join(SRC, 'secrets'));
 const {
   buildInventory,
   detectPirateStatus,
+  getMtxPrice,
   isCosmeticTemplate,
   sortForClaiming
 } = require(path.join(SRC, 'epic', 'catalog'));
 const { classifyEpicError } = require(path.join(SRC, 'epic', 'purchase'));
+const { ClaimRunner } = require(path.join(SRC, 'claim', 'runner'));
 const { extractAuthorizationCode } = require(path.join(SRC, 'epic', 'auth'));
 const {
   buildShopCheckEmbed,
@@ -44,6 +46,7 @@ const {
   parseVaultMessage
 } = require(path.join(SRC, 'vault'));
 const { AccountManager } = require(path.join(SRC, 'accounts'));
+const { startClaimScheduler } = require(path.join(SRC, 'claim', 'scheduler'));
 const { commandData } = require(path.join(SRC, 'discord', 'commands'));
 
 function testSecrets() {
@@ -170,6 +173,75 @@ async function testAccounts() {
   assert.strictEqual(accounts.isLinked(ownerId), false);
 
   fs.rmSync(dir, { recursive: true, force: true });
+}
+
+async function testAccountCycleBusyRetry() {
+  const config = {
+    dataDir: os.tmpdir(),
+    masterKey: crypto.randomBytes(32),
+    discord: { ownerId: '1', authorizedIds: ['1'] },
+    claim: { accountGapMs: 0, intervalMinutes: 10 }
+  };
+  const accounts = new AccountManager({ client: {}, config, state: {} });
+  const entry = {
+    discordId: '1',
+    linked: true,
+    unlocked: true,
+    claimRunner: { isRunning: () => false }
+  };
+  accounts.entries = new Map([['1', entry]]);
+
+  const sources = [];
+  accounts._runForEntry = async (target, { source }) => {
+    sources.push(source);
+    if (sources.length === 1) {
+      // Simulates an immediate /login check still holding the account.
+      return { discordId: target.discordId, skipped: 'busy' };
+    }
+    return {
+      discordId: target.discordId,
+      summary: { claimed: [], failed: [] }
+    };
+  };
+
+  const result = await accounts._runClaimCycle({ source: 'cron10', force: false });
+  assert.deepStrictEqual(sources, ['cron10', 'cron10-retry']);
+  assert.strictEqual(result.summaries.length, 1);
+  assert.strictEqual(result.summaries[0].skipped, undefined);
+}
+
+async function testSchedulerCatchUp() {
+  const calls = [];
+  let busy = true;
+  const accounts = {
+    runClaimCycle: async ({ source }) => {
+      calls.push(source);
+      if (busy) {
+        busy = false;
+        return { skipped: true, reason: 'cycle_running' };
+      }
+      return { summaries: [] };
+    },
+    waitForIdle: async () => true
+  };
+  const config = {
+    claim: {
+      autoClaimEnabled: true,
+      intervalMinutes: 10,
+      cronSchedule: '0 0 1 1 *',
+      timezone: 'UTC'
+    }
+  };
+  const state = {};
+
+  const scheduler = startClaimScheduler({ accounts, config, state });
+  const result = await scheduler.runNow('cron10');
+  await scheduler.waitForDeferred();
+  scheduler.task.stop();
+
+  assert.deepStrictEqual(calls, ['cron10', 'cron10-catchup']);
+  assert.strictEqual(result.queued, true);
+  assert.strictEqual(state.lastCronStatus, 'finished');
 }
 
 async function testDiscordRestore() {
@@ -372,12 +444,34 @@ function testCatalog() {
     'Boost_SoulReaper',
     'DriftTrail_SoulReaper',
     'Vehicle:CarBody_Lime',
-    'VehicleCosmetics_Wheel:Wheel_Lime2'
+    'VehicleCosmetics_Wheel:Wheel_Lime2',
+    'vehiclecosmetics_wheel:wheel_lime2',
+    'athenaCharacter:CID_CASE'
   ]) {
     assert.strictEqual(isCosmeticTemplate(templateId), true, templateId);
   }
   assert.strictEqual(isCosmeticTemplate('VehicleMod:Handling'), false);
   assert.strictEqual(isCosmeticTemplate('AthenaToken:Delilah'), false);
+
+  // A negative/missing Mtx price is not purchasable. If Epic returns both a
+  // placeholder and a real 0-price entry, prefer the free one.
+  assert.deepStrictEqual(
+    getMtxPrice({
+      prices: [
+        { currencyType: 'MtxCurrency', finalPrice: -1, currencySubType: 'bad' },
+        { currencyType: 'MtxCurrency', finalPrice: 0, currencySubType: 'free' }
+      ]
+    }).currencySubType,
+    'free'
+  );
+  assert.strictEqual(
+    getMtxPrice({ prices: [{ currencyType: 'MtxCurrency', finalPrice: -1 }] }),
+    null
+  );
+  assert.strictEqual(
+    getMtxPrice({ prices: [{ currencyType: 'RealMoney', finalPrice: 0 }] }),
+    null
+  );
 
   const inventory = buildInventory(sampleCatalog(), new Set(['AthenaDance:EID_A']));
 
@@ -386,6 +480,47 @@ function testCatalog() {
   assert.strictEqual(inventory.eligibleCount, 2);
   assert.strictEqual(inventory.ownedCount, 1);
   assert.strictEqual(inventory.zeroPriceCosmeticCount, 3);
+  assert.strictEqual(inventory.naturalFreeEligibleCount, 2);
+  assert.strictEqual(inventory.tokenCoveredEligibleCount, 0);
+  assert.strictEqual(inventory.uncoveredCosmeticOffers, 0);
+
+  // A paid cosmetic in an unrecognized storefront is reported for diagnostics
+  // but is not queued; a genuinely 0-price offer is still claimable there.
+  const unknownStore = buildInventory(
+    {
+      storefronts: [
+        {
+          name: 'CollabStorefront',
+          catalogEntries: [
+            sampleOffer('unknown1', 1500, 1500, ['AthenaCharacter:CID_X']),
+            sampleOffer('unknown-free', 0, 0, ['AthenaCharacter:CID_Y'])
+          ]
+        }
+      ]
+    },
+    new Set()
+  );
+  assert.strictEqual(unknownStore.uncoveredCosmeticOffers, 1);
+  assert.strictEqual(unknownStore.uncoveredCosmeticItems[0].offerId, 'unknown1');
+  assert.strictEqual(unknownStore.eligibleCount, 1);
+  const unknownStoreToken = buildInventory(
+    {
+      storefronts: [
+        {
+          name: 'CollabStorefront',
+          catalogEntries: [
+            sampleOffer('unknown1', 1500, 1500, ['AthenaCharacter:CID_X']),
+            sampleOffer('unknown-free', 0, 0, ['AthenaCharacter:CID_Y'])
+          ]
+        }
+      ]
+    },
+    new Set(),
+    { tokenActive: true, tokenUntil: new Date(Date.now() + 86400000).toISOString() }
+  );
+  assert.strictEqual(unknownStoreToken.eligibleCount, 1);
+  assert.strictEqual(unknownStoreToken.eligible[0].offerId, 'unknown-free');
+  assert.strictEqual(unknownStoreToken.uncoveredCosmeticOffers, 1);
 
   const sorted = sortForClaiming(inventory.eligible);
   assert.strictEqual(sorted[0].offerId, 'bundle1');
@@ -466,6 +601,8 @@ function testCatalog() {
   assert.strictEqual(tokenInventory.tokenCoveredCount, 2);
   assert.strictEqual(tokenInventory.eligibleCount, 1);
   assert.strictEqual(tokenInventory.ownedCount, 1);
+  assert.strictEqual(tokenInventory.naturalFreeEligibleCount, 0);
+  assert.strictEqual(tokenInventory.tokenCoveredEligibleCount, 1);
   assert.strictEqual(tokenInventory.eligible[0].tokenFree, true);
   assert.strictEqual(tokenInventory.eligible[0].price.finalPrice, 0);
   assert.strictEqual(tokenInventory.eligible[0].tokenUntil, tokenUntil);
@@ -572,6 +709,171 @@ function testCatalog() {
   assert.strictEqual(activePirate.expiration, tokenUntil);
   assert.deepStrictEqual(activePirate.activatedYears, [2026]);
   assert.strictEqual(activePirate.tokenCoveredCount, 2);
+}
+
+async function testClaimRunnerFreeOffers() {
+  const now = Date.now();
+  const catalog = {
+    expiration: new Date(now + 60 * 60 * 1000).toISOString(),
+    storefronts: [
+      {
+        name: 'BRWeeklyStorefront',
+        catalogEntries: [
+          {
+            offerId: 'free-single',
+            devName: 'Free Outfit',
+            offerType: 'StaticPrice',
+            prices: [
+              {
+                currencyType: 'MtxCurrency',
+                currencySubType: '',
+                regularPrice: 0,
+                basePrice: 0,
+                finalPrice: 0
+              }
+            ],
+            itemGrants: [{ templateId: 'AthenaCharacter:free_outfit', quantity: 1 }],
+            metaInfo: []
+          },
+          {
+            offerId: 'paid-single',
+            devName: 'Paid Outfit',
+            offerType: 'StaticPrice',
+            prices: [
+              {
+                currencyType: 'MtxCurrency',
+                currencySubType: '',
+                regularPrice: 800,
+                basePrice: 800,
+                finalPrice: 800
+              }
+            ],
+            itemGrants: [{ templateId: 'AthenaCharacter:paid_outfit', quantity: 1 }],
+            metaInfo: []
+          }
+        ]
+      }
+    ]
+  };
+  const profiles = {
+    common_core: { profile: { items: {} } },
+    athena: { profile: { items: {} } }
+  };
+  const claimed = [];
+
+  const runner = new ClaimRunner({
+    tokenManager: {
+      getAccessToken: async () => ({
+        accountId: 'a'.repeat(32),
+        displayName: 'Test Account'
+      })
+    },
+    deps: {
+      fetchCatalog: async () => catalog,
+      queryProfile: async (_tokenManager, profileId) => profiles[profileId],
+      getVbucksBalance: () => 1000,
+      claimOffer: async ({ item }) => {
+        claimed.push(item.offerId);
+        return { status: 'claimed', attempts: 1 };
+      }
+    }
+  });
+
+  const result = await runner.run({ source: 'test', dryRun: false });
+  assert.strictEqual(result.started, true);
+  assert.strictEqual(result.summary.pirate.active, false);
+  assert.strictEqual(result.summary.status, 'ok');
+  assert.deepStrictEqual(claimed, ['free-single']);
+  assert.strictEqual(result.summary.claimed.length, 1);
+  assert.strictEqual(result.summary.inventory.naturalFreeEligibleCount, 1);
+  assert.strictEqual(result.summary.inventory.tokenCoveredEligibleCount, 0);
+}
+
+async function testClaimRunnerPricingFallback() {
+  const now = Date.now();
+  const mtx = (offerId, label, finalPrice, regularPrice) => ({
+    offerId,
+    devName: label,
+    offerType: 'StaticPrice',
+    prices: [
+      {
+        currencyType: 'MtxCurrency',
+        currencySubType: '',
+        regularPrice,
+        basePrice: regularPrice,
+        finalPrice
+      }
+    ],
+    itemGrants: [{ templateId: `AthenaCharacter:${offerId}`, quantity: 1 }],
+    metaInfo: []
+  });
+  const catalog = {
+    expiration: new Date(now + 60 * 60 * 1000).toISOString(),
+    storefronts: [
+      {
+        name: 'BRWeeklyStorefront',
+        catalogEntries: [
+          mtx('free-a', 'Free A', 0, 0),
+          mtx('free-b', 'Free B', 0, 800),
+          mtx('paid-c', 'Paid C', 800, 800)
+        ]
+      }
+    ]
+  };
+  const profiles = {
+    // Profile override is missing, but two of three Mtx offers are free and a
+    // previously activated token exists. The runner must trust that pricing
+    // signal and rebuild the inventory with token coverage so `paid-c` is not
+    // missed.
+    common_core: {
+      profile: {
+        stats: {
+          attributes: {
+            in_app_purchases: {
+              activatedDelilahTokens: ['Token:delilahshoptoken2026']
+            }
+          }
+        },
+        items: {}
+      }
+    },
+    athena: {
+      profile: {
+        items: {
+          ownedA: { templateId: 'AthenaCharacter:free-a' },
+          ownedB: { templateId: 'AthenaCharacter:free-b' }
+        }
+      }
+    }
+  };
+  const claimed = [];
+
+  const runner = new ClaimRunner({
+    tokenManager: {
+      getAccessToken: async () => ({
+        accountId: 'b'.repeat(32),
+        displayName: 'Pricing Test'
+      })
+    },
+    deps: {
+      fetchCatalog: async () => catalog,
+      queryProfile: async (_tokenManager, profileId) => profiles[profileId],
+      getVbucksBalance: () => 1000,
+      claimOffer: async ({ item }) => {
+        claimed.push(item.offerId);
+        return { status: 'claimed', attempts: 1 };
+      }
+    }
+  });
+
+  const result = await runner.run({ source: 'test', dryRun: false });
+  assert.strictEqual(result.started, true);
+  assert.strictEqual(result.summary.pirate.active, true);
+  assert.strictEqual(result.summary.pirate.source, 'pricing');
+  assert.strictEqual(result.summary.status, 'ok');
+  assert.deepStrictEqual(claimed, ['paid-c']);
+  assert.strictEqual(result.summary.inventory.tokenCoveredEligibleCount, 1);
+  assert.strictEqual(result.summary.inventory.naturalFreeEligibleCount, 0);
 }
 
 function testErrorsAndAuthCode() {
@@ -798,10 +1100,14 @@ async function main() {
   testSecrets();
   testVault();
   await testAccounts();
+  await testAccountCycleBusyRetry();
+  await testSchedulerCatchUp();
   await testDiscordRestore();
   await testColdRestore();
   testCommands();
   testCatalog();
+  await testClaimRunnerFreeOffers();
+  await testClaimRunnerPricingFallback();
   testNoTokenActivation();
   testErrorsAndAuthCode();
   testEmbeds();

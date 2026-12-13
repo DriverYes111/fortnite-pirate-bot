@@ -14,9 +14,22 @@ const {
 const { claimOffer } = require('../epic/purchase');
 
 class ClaimRunner {
-  constructor({ tokenManager }) {
+  constructor({ tokenManager, label, deps = {} }) {
     this.tokenManager = tokenManager;
+    this.label = label || null;
     this.active = null;
+    this.deps = {
+      fetchCatalog,
+      queryProfile,
+      collectOwnedTemplateIds,
+      getVbucksBalance,
+      buildInventory,
+      detectPirateStatus,
+      pirateProfileStatus,
+      sortForClaiming,
+      claimOffer,
+      ...deps
+    };
   }
 
   isRunning() {
@@ -104,21 +117,44 @@ class ClaimRunner {
       summary.displayName = token.displayName || null;
 
       const [catalog, commonCore, athena] = await Promise.all([
-        fetchCatalog(this.tokenManager),
-        queryProfile(this.tokenManager, 'common_core'),
-        queryProfile(this.tokenManager, 'athena')
+        this.deps.fetchCatalog(this.tokenManager),
+        this.deps.queryProfile(this.tokenManager, 'common_core'),
+        this.deps.queryProfile(this.tokenManager, 'athena')
       ]);
 
       summary.shopExpiresAt = catalog.expiration || null;
-      summary.vbucks.before = getVbucksBalance(commonCore.profile);
+      summary.vbucks.before = this.deps.getVbucksBalance(commonCore.profile);
 
-      const profileStatus = pirateProfileStatus(commonCore.profile);
-      const ownedTemplates = collectOwnedTemplateIds(athena.profile, commonCore.profile);
-      const inventory = buildInventory(catalog, ownedTemplates, {
+      const profileStatus = this.deps.pirateProfileStatus(commonCore.profile);
+      const ownedTemplates = this.deps.collectOwnedTemplateIds(athena.profile, commonCore.profile);
+      let inventory = this.deps.buildInventory(catalog, ownedTemplates, {
         tokenActive: profileStatus.active,
         tokenUntil: profileStatus.until
       });
-      const pirate = detectPirateStatus(commonCore.profile, inventory);
+      let pirate = this.deps.detectPirateStatus(commonCore.profile, inventory);
+
+      // If the profile override is missing but the catalog itself proves the
+      // token is active, rebuild with token coverage. Require a previously
+      // activated token so a generic free-item event cannot make paid offers
+      // look free.
+      if (
+        !profileStatus.active &&
+        pirate.activeFromPricing &&
+        pirate.activatedYears.length > 0
+      ) {
+        // Pricing was observed only now, so grant a short grace window rather
+        // than assuming coverage until the shop rotates. The next cycle
+        // re-evaluates the catalog anyway.
+        const fallbackUntil = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+        inventory = this.deps.buildInventory(catalog, ownedTemplates, {
+          tokenActive: true,
+          tokenUntil: fallbackUntil
+        });
+        pirate = this.deps.detectPirateStatus(commonCore.profile, inventory);
+        logger.info(
+          'Pirate Shop pricing indicates an active token; using the catalog pricing fallback.'
+        );
+      }
 
       summary.pirate = {
         active: pirate.active,
@@ -137,6 +173,8 @@ class ClaimRunner {
         eligibleCount: inventory.eligibleCount,
         ownedCount: inventory.ownedCount,
         zeroPriceCosmeticCount: inventory.zeroPriceCosmeticCount,
+        naturalFreeEligibleCount: inventory.naturalFreeEligibleCount,
+        tokenCoveredEligibleCount: inventory.tokenCoveredEligibleCount,
         tokenCoveredCount: inventory.tokenCoveredCount,
         vehicleOffers: inventory.vehicleOffers,
         vehicleEligible: inventory.vehicleEligible,
@@ -145,18 +183,24 @@ class ClaimRunner {
         vehicleSkippedUnowned: inventory.vehicleSkippedUnowned,
         vehicleSkippedNoPrice: inventory.vehicleSkippedNoPrice,
         vehicleSkippedExcluded: inventory.vehicleSkippedExcluded,
-        vehicleSkippedUnownedItems: inventory.vehicleSkippedUnownedItems
+        vehicleSkippedUnownedItems: inventory.vehicleSkippedUnownedItems,
+        uncoveredCosmeticOffers: inventory.uncoveredCosmeticOffers,
+        uncoveredCosmeticItems: inventory.uncoveredCosmeticItems
       };
+
+      if (pirate.active && inventory.uncoveredCosmeticOffers > 0) {
+        logger.warn(
+          `${inventory.uncoveredCosmeticOffers} unowned paid cosmetic offer(s) are in a storefront ` +
+            'that is not recognized as Pirate Shop coverage; they were not queued.'
+        );
+      }
 
       progress({ phase: 'loaded', summary });
 
-      if (!pirate.active) {
-        summary.status = 'inactive';
-        logger.info('Pirate Shop Access is not active; no purchases made.');
-        return summary;
-      }
-
-      const queue = sortForClaiming(inventory.eligible);
+      // Never stop just because Pirate Shop Access is inactive: naturally free
+      // 0 V-Buck offers are still claimable. The price guard in purchase.js
+      // independently verifies each item before buying.
+      const queue = this.deps.sortForClaiming(inventory.eligible);
       let total = queue.length;
 
       if (dryRun) {
@@ -172,8 +216,12 @@ class ClaimRunner {
       }
 
       if (queue.length === 0) {
-        summary.status = 'nothing_to_claim';
-        logger.info('No unowned free cosmetic offers found in the current shop.');
+        summary.status = pirate.active ? 'nothing_to_claim' : 'inactive';
+        logger.info(
+          pirate.active
+            ? 'No unowned free cosmetic offers found in the current shop.'
+            : 'Pirate Shop Access is not active and no naturally free cosmetic offers are unowned.'
+        );
         return summary;
       }
 
@@ -204,7 +252,7 @@ class ClaimRunner {
           summary
         });
 
-        const result = await claimOffer({
+        const result = await this.deps.claimOffer({
           tokenManager: this.tokenManager,
           item,
           onRetry: ({ attempt, reason }) => {
@@ -286,14 +334,17 @@ class ClaimRunner {
         // Refresh ownership before touching singles to avoid duplicate claims.
         try {
           const [athenaAfter, commonAfter] = await Promise.all([
-            queryProfile(this.tokenManager, 'athena'),
-            queryProfile(this.tokenManager, 'common_core')
+            this.deps.queryProfile(this.tokenManager, 'athena'),
+            this.deps.queryProfile(this.tokenManager, 'common_core')
           ]);
-          const ownedAfter = collectOwnedTemplateIds(athenaAfter.profile, commonAfter.profile);
+          const ownedAfter = this.deps.collectOwnedTemplateIds(
+            athenaAfter.profile,
+            commonAfter.profile
+          );
 
           // The token makes purchases free, but verify the wallet after the
           // bundle batch. If anything was charged, stop before the singles.
-          summary.vbucks.after = getVbucksBalance(commonAfter.profile);
+          summary.vbucks.after = this.deps.getVbucksBalance(commonAfter.profile);
           if (
             summary.vbucks.before !== null &&
             summary.vbucks.after !== null &&
@@ -339,8 +390,8 @@ class ClaimRunner {
       // Best-effort final balance check. The per-offer price guard above is the
       // real protection; this catches anything unexpected.
       try {
-        const finalCommon = await queryProfile(this.tokenManager, 'common_core');
-        summary.vbucks.after = getVbucksBalance(finalCommon.profile);
+        const finalCommon = await this.deps.queryProfile(this.tokenManager, 'common_core');
+        summary.vbucks.after = this.deps.getVbucksBalance(finalCommon.profile);
 
         if (
           summary.vbucks.before !== null &&

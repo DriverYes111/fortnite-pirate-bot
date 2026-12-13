@@ -188,6 +188,9 @@ function statusDescription(summary) {
   if (summary.safetyStop) {
     return 'A safety check stopped the run. Review the errors below.';
   }
+  if (summary.pirate && !summary.pirate.active) {
+    return 'Pirate Shop Access is not active on this account, so only naturally free 0 V-Buck offers were claimed.';
+  }
   return null;
 }
 
@@ -356,6 +359,9 @@ function buildSummaryPayload(summary) {
         'Shop coverage',
         [
           `Unowned: **${inventory.eligibleCount ?? 0}** • Owned: **${inventory.ownedCount ?? 0}**`,
+          `Claimable: **${inventory.naturalFreeEligibleCount ?? 0}** free • **${
+            inventory.tokenCoveredEligibleCount ?? 0
+          }** token`,
           `Token-covered: **${inventory.tokenCoveredCount ?? 0}**`,
           `Vehicles: **${inventory.vehicleEligible ?? 0}** unowned • **${
             inventory.vehicleOwned ?? 0

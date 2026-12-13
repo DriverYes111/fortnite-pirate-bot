@@ -3,6 +3,10 @@
 const cron = require('node-cron');
 const { logger, errorInfo } = require('../logger');
 
+const CATCHUP_TIMEOUT_MS = 30 * 60 * 1000;
+const DUPLICATE_WINDOW_MS = 30 * 1000;
+const MAX_CATCHUPS_PER_DRAIN = 3;
+
 // The shop can add free offers at any time; checking only at 00:00 UTC is why
 // offers were missed. This scheduler runs a full, non-overlapping claim cycle
 // every CLAIM_INTERVAL_MINUTES (10 by default).
@@ -13,12 +17,94 @@ function startClaimScheduler({ accounts, config, state }) {
   }
 
   let lastTriggerAt = 0;
+  let task = null;
+  let catchUpRequested = false;
+  let catchUpTask = null;
+
+  const syncNextRun = () => {
+    try {
+      const next = task?.getNextRun?.();
+      if (next instanceof Date && !Number.isNaN(next.getTime())) {
+        state.nextCronAt = next.toISOString();
+        state.nextClaimAt = state.nextCronAt;
+      }
+    } catch {
+      // /health keeps its previous estimate if node-cron cannot report a time.
+    }
+  };
+
+  const markResult = (source, result) => {
+    if (result?.skipped) {
+      state.lastCronStatus = 'skipped_busy';
+      logger.warn(`Claim cycle (${source}) skipped: ${result.reason}.`);
+    } else {
+      state.lastCronStatus = 'finished';
+    }
+    syncNextRun();
+  };
+
+  // A cron tick that lands while a slow cycle is still running must not be
+  // dropped. Wait for the active cycle and run one extra check, coalescing any
+  // additional ticks that arrive during the wait or the catch-up itself.
+  const drainDeferred = (source) => {
+    if (catchUpTask) return catchUpTask;
+
+    const run = async () => {
+      let runs = 0;
+      while (catchUpRequested && runs < MAX_CATCHUPS_PER_DRAIN) {
+        catchUpRequested = false;
+        runs += 1;
+
+        const idle = await accounts.waitForIdle(CATCHUP_TIMEOUT_MS);
+        if (!idle) {
+          state.lastCronStatus = 'busy_timeout';
+          logger.error('The running claim cycle never finished; the deferred check was not run.');
+          return;
+        }
+
+        state.lastCronAt = new Date().toISOString();
+        state.lastCronStatus = 'running';
+        logger.info(`Running a deferred claim cycle (${source}-catchup).`);
+
+        let result;
+        try {
+          result = await accounts.runClaimCycle({ source: `${source}-catchup` });
+        } catch (err) {
+          state.lastCronStatus = 'error';
+          state.lastError = { at: new Date().toISOString(), message: err.message };
+          logger.error('Deferred claim cycle failed', errorInfo(err));
+          continue;
+        }
+
+        if (result?.skipped && result.reason === 'cycle_running') {
+          catchUpRequested = true;
+          continue;
+        }
+        markResult(`${source}-catchup`, result);
+      }
+
+      if (catchUpRequested) {
+        logger.warn('Deferred claim checks remain queued; the next tick will continue them.');
+      }
+    };
+
+    catchUpTask = run().finally(() => {
+      catchUpTask = null;
+      // A tick may have arrived just as the final catch-up was finishing.
+      if (catchUpRequested) {
+        drainDeferred('deferred').catch((err) => {
+          logger.error('Deferred claim cycle failed', errorInfo(err));
+        });
+      }
+    });
+    return catchUpTask;
+  };
 
   const runCycle = async (source) => {
     // Protect against a delayed timer firing twice or a manual trigger racing
     // the timer. The AccountManager also has a cycle-level guard.
     const now = Date.now();
-    if (now - lastTriggerAt < 30 * 1000) {
+    if (now - lastTriggerAt < DUPLICATE_WINDOW_MS) {
       logger.debug(`Skipped duplicate ${source} claim trigger.`);
       return { skipped: true, reason: 'debounced' };
     }
@@ -27,27 +113,36 @@ function startClaimScheduler({ accounts, config, state }) {
     state.lastCronAt = new Date(now).toISOString();
     state.lastCronStatus = 'running';
 
+    let result;
     try {
-      const result = await accounts.runClaimCycle({ source });
-      if (result?.skipped) {
-        state.lastCronStatus = 'skipped_busy';
-        logger.warn(`Claim cycle (${source}) skipped: ${result.reason}.`);
-      } else {
-        state.lastCronStatus = 'finished';
-      }
-      return result;
+      result = await accounts.runClaimCycle({ source });
     } catch (err) {
       state.lastCronStatus = 'error';
       state.lastError = { at: new Date().toISOString(), message: err.message };
       logger.error(`Claim cycle (${source}) failed`, errorInfo(err));
+      syncNextRun();
       return { error: err.message };
     }
+
+    if (result?.skipped && result.reason === 'cycle_running') {
+      catchUpRequested = true;
+      state.lastCronStatus = 'busy_deferred';
+      logger.warn(
+        `Claim cycle (${source}) arrived while another cycle was running; ` +
+          'it was queued as a catch-up instead of being dropped.'
+      );
+      await drainDeferred(source);
+      return { queued: true };
+    }
+
+    markResult(source, result);
+    return result;
   };
 
   const intervalMs = config.claim.intervalMinutes * 60 * 1000;
   state.nextCronAt = new Date(Date.now() + intervalMs).toISOString();
 
-  const task = cron.schedule(
+  task = cron.schedule(
     config.claim.cronSchedule,
     () => {
       runCycle('cron10').catch((err) => {
@@ -62,7 +157,11 @@ function startClaimScheduler({ accounts, config, state }) {
       `every ~${config.claim.intervalMinutes} minutes.`
   );
 
-  return { task, runNow: runCycle };
+  return {
+    task,
+    runNow: runCycle,
+    waitForDeferred: () => catchUpTask || Promise.resolve()
+  };
 }
 
 module.exports = { startClaimScheduler };

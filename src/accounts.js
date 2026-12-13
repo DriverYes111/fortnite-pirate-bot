@@ -687,6 +687,33 @@ class AccountManager {
     return this.cycle;
   }
 
+  // Wait until no full claim cycle is running. The scheduler uses this to turn
+  // a tick that arrived mid-cycle into one deferred catch-up run instead of
+  // silently dropping it.
+  async waitForIdle(timeoutMs = 30 * 60 * 1000) {
+    const deadline = Date.now() + timeoutMs;
+    while (this.cycle) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      try {
+        await Promise.race([this.cycle, sleep(Math.min(5000, remaining))]);
+      } catch {
+        // A failed cycle records its own error; waiters only need it to end.
+      }
+    }
+    return true;
+  }
+
+  async _waitForEntryIdle(entry, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (entry.claimRunner.isRunning()) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      await sleep(Math.min(2000, remaining));
+    }
+    return true;
+  }
+
   // Run one account's token check + claim pass outside the global cycle. Used
   // for an immediate check after /login or /unlock. The per-account runner
   // still guards against overlapping with the scheduled cycle.
@@ -769,19 +796,40 @@ class AccountManager {
     return { discordId: entry.discordId, summary };
   }
 
+  async _runEntrySafely(entry, options) {
+    try {
+      return await this._runForEntry(entry, options);
+    } catch (err) {
+      // A single account must never stop the remaining linked accounts from
+      // being checked. _runForEntry catches expected failures; this is the
+      // last line of defence.
+      logger.error('Account cycle entry crashed', errorInfo(err));
+      return { discordId: entry.discordId, error: err.message };
+    }
+  }
+
   async _runClaimCycle({ source, force }) {
     const summaries = [];
 
     for (const entry of this.entries.values()) {
-      let outcome;
-      try {
-        outcome = await this._runForEntry(entry, { source, force });
-      } catch (err) {
-        // A single account must never stop the remaining linked accounts from
-        // being checked. _runForEntry catches expected failures; this is the
-        // last line of defence.
-        logger.error('Account cycle entry crashed', errorInfo(err));
-        outcome = { discordId: entry.discordId, error: err.message };
+      let outcome = await this._runEntrySafely(entry, { source, force });
+
+      // An immediate check after /login or /unlock can still be using this
+      // account when the scheduled tick arrives. Do not let that account lose
+      // its 10-minute check: wait for the earlier run to finish, then check
+      // again so offers added in the meantime are not skipped.
+      if (outcome.skipped === 'busy') {
+        const idle = await this._waitForEntryIdle(entry, 10 * 60 * 1000);
+        if (idle) {
+          outcome = await this._runEntrySafely(entry, {
+            source: `${source}-retry`,
+            force
+          });
+        } else {
+          logger.warn(
+            'An account stayed busy for too long; its check will run again next cycle.'
+          );
+        }
       }
 
       summaries.push(outcome);

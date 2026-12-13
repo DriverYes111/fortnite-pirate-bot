@@ -283,7 +283,7 @@ VBUCKS_BALANCE_GUARD=true
 - The timezone is fixed to **UTC** in code.
 - `DRY_RUN=true` makes the cycle and `/claimall` preview eligible offers without purchasing.
 - `AUTO_CLAIM_ENABLED=false` disables automatic cycles; `/claimall` still works.
-- A cycle takes a per-account lock; a tick that arrives while a cycle is still running is skipped, never overlapped. The next tick checks again.
+- A cycle takes a per-account lock. A tick that arrives while a cycle is still running is queued and runs as one catch-up as soon as the active cycle finishes, so a slow run cannot swallow the next check.
 - Locked vaults are skipped and their users get a reminder (at most once per `LOCKED_REMINDER_HOURS`).
 - After a restart, a cycle runs if the last one is more than 5 minutes old. This covers shop updates and missed ticks.
 - Each user gets one quiet daily digest per UTC day even when nothing was claimed.
