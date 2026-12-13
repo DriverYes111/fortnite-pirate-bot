@@ -145,7 +145,7 @@ function isDynamicBundlePriced(entry) {
   if (!entry?.dynamicBundleInfo) return false;
   const prices = Array.isArray(entry?.prices) ? entry.prices : [];
   return !prices.some((price) => {
-    if (price?.currencyType !== 'MtxCurrency') return false;
+    if (String(price?.currencyType || '').toLowerCase() !== 'mtxcurrency') return false;
     if (price.finalPrice === null || price.finalPrice === undefined || price.finalPrice === '') {
       return false;
     }
@@ -157,7 +157,7 @@ function isDynamicBundlePriced(entry) {
 function getMtxPrice(entry) {
   const prices = Array.isArray(entry?.prices) ? entry.prices : [];
   const valid = prices.filter((price) => {
-    if (price?.currencyType !== 'MtxCurrency') return false;
+    if (String(price?.currencyType || '').toLowerCase() !== 'mtxcurrency') return false;
     if (price.finalPrice === null || price.finalPrice === undefined || price.finalPrice === '') {
       return false;
     }
@@ -168,7 +168,10 @@ function getMtxPrice(entry) {
   // Prefer an explicit 0-price entry if Epic returns more than one Mtx price.
   // A missing/negative price is not a purchasable price and must not make a
   // paid offer look free.
-  return valid.find((price) => Number(price.finalPrice) === 0) || valid[0];
+  const chosen = valid.find((price) => Number(price.finalPrice) === 0) || valid[0];
+  // Normalize Epic's currency casing so the purchase guard and token-coverage
+  // check see exactly one spelling.
+  return { ...chosen, currencyType: 'MtxCurrency' };
 }
 
 const NON_COSMETIC_ATHENA = /^athena(quest|challenge|battlepass|account|resource|token|currency)/i;
@@ -218,8 +221,24 @@ function isCosmeticTemplate(templateId) {
 }
 
 function cosmeticGrants(entry) {
-  const grants = Array.isArray(entry?.itemGrants) ? entry.itemGrants : [];
-  return grants.filter((grant) => grant && isCosmeticTemplate(grant.templateId));
+  // Epic normally lists granted items in itemGrants. A few offer shapes put
+  // bonus cosmetics in additionalGrants instead; missing them would make a
+  // partly owned bundle look fully owned and skip a free claim. Merge both
+  // lists and de-duplicate so a repeated grant does not turn a single into a
+  // bundle.
+  const seen = new Set();
+  const grants = [];
+  for (const list of [entry?.itemGrants, entry?.additionalGrants]) {
+    if (!Array.isArray(list)) continue;
+    for (const grant of list) {
+      if (!grant || !isCosmeticTemplate(grant.templateId)) continue;
+      const key = String(grant.templateId);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      grants.push(grant);
+    }
+  }
+  return grants;
 }
 
 function metaMap(entry) {

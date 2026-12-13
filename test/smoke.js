@@ -518,6 +518,18 @@ function testCatalog() {
     getMtxPrice({ prices: [{ currencyType: 'RealMoney', finalPrice: 0 }] }),
     null
   );
+  // Epic is normally consistent, but a casing drift in the currency field must
+  // not make a free Item Shop offer invisible.
+  const lowercaseMtx = getMtxPrice({
+    prices: [{ currencyType: 'mtxcurrency', finalPrice: 0, currencySubType: 'free' }]
+  });
+  assert.strictEqual(lowercaseMtx.currencyType, 'MtxCurrency');
+  assert.strictEqual(lowercaseMtx.finalPrice, 0);
+  assert.strictEqual(lowercaseMtx.currencySubType, 'free');
+  assert.strictEqual(
+    getMtxPrice({ prices: [{ currencyType: 'MTXCURRENCY', finalPrice: 500 }] }).finalPrice,
+    500
+  );
 
   // DynamicBundle offers have an empty `prices` array; their personalized
   // price lives in dynamicBundleInfo. They must not be treated as unpriced.
@@ -586,6 +598,68 @@ function testCatalog() {
     }),
     null
   );
+
+  // Epic occasionally lists bonuses in additionalGrants instead of itemGrants.
+  // They must count toward ownership, or a free bundle whose main items are
+  // owned but whose bonus is not would be skipped. Duplicate grants must not
+  // turn a single item into a "bundle".
+  const bonusInventory = buildInventory(
+    {
+      storefronts: [
+        {
+          name: 'BRWeeklyStorefront',
+          catalogEntries: [
+            {
+              offerId: 'bonus-only',
+              devName: 'Bonus only',
+              offerType: 'StaticPrice',
+              prices: [{ currencyType: 'MtxCurrency', finalPrice: 0, regularPrice: 0 }],
+              itemGrants: [],
+              additionalGrants: [{ templateId: 'AthenaCharacter:CID_BONUS' }],
+              metaInfo: []
+            },
+            {
+              offerId: 'bonus-partial',
+              devName: 'Bonus partial',
+              offerType: 'StaticPrice',
+              prices: [{ currencyType: 'MtxCurrency', finalPrice: 0, regularPrice: 0 }],
+              itemGrants: [{ templateId: 'AthenaCharacter:CID_MAIN' }],
+              additionalGrants: [{ templateId: 'AthenaBackpack:BID_BONUS' }],
+              metaInfo: []
+            },
+            {
+              offerId: 'bonus-dup',
+              devName: 'Bonus duplicate',
+              offerType: 'StaticPrice',
+              prices: [{ currencyType: 'MtxCurrency', finalPrice: 0, regularPrice: 0 }],
+              itemGrants: [{ templateId: 'AthenaCharacter:CID_DUP' }],
+              additionalGrants: [{ templateId: 'AthenaCharacter:CID_DUP' }],
+              metaInfo: []
+            }
+          ]
+        }
+      ]
+    },
+    new Set(['AthenaCharacter:CID_MAIN'])
+  );
+  assert.strictEqual(bonusInventory.eligibleCount, 3);
+  const bonusOnly = bonusInventory.eligible.find((item) => item.offerId === 'bonus-only');
+  assert.ok(bonusOnly);
+  assert.strictEqual(bonusOnly.isBundle, false);
+  assert.deepStrictEqual(
+    bonusOnly.unownedGrants.map((grant) => grant.templateId),
+    ['AthenaCharacter:CID_BONUS']
+  );
+  const bonusPartial = bonusInventory.eligible.find((item) => item.offerId === 'bonus-partial');
+  assert.ok(bonusPartial);
+  assert.deepStrictEqual(
+    bonusPartial.unownedGrants.map((grant) => grant.templateId),
+    ['AthenaBackpack:BID_BONUS']
+  );
+  const bonusDup = bonusInventory.eligible.find((item) => item.offerId === 'bonus-dup');
+  assert.ok(bonusDup);
+  assert.strictEqual(bonusDup.grants.length, 1);
+  assert.strictEqual(bonusDup.isBundle, false);
 
   const inventory = buildInventory(sampleCatalog(), new Set(['AthenaDance:EID_A']));
 
