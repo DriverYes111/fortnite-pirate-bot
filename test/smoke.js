@@ -21,6 +21,7 @@ const { SecretsStore } = require(path.join(SRC, 'secrets'));
 const {
   buildInventory,
   detectPirateStatus,
+  isCosmeticTemplate,
   sortForClaiming
 } = require(path.join(SRC, 'epic', 'catalog'));
 const { classifyEpicError } = require(path.join(SRC, 'epic', 'purchase'));
@@ -360,6 +361,24 @@ function sampleCatalog() {
 }
 
 function testCatalog() {
+  // Rocket Racing / vehicle cosmetics must pass the same cosmetic filter as
+  // outfits. Non-cosmetic vehicle mods must stay excluded.
+  for (const templateId of [
+    'CarBody_Lime',
+    'CarSkin_Lime1',
+    'CarDecal_Lime1',
+    'Wheel_Lime2',
+    'Booster_SoulReaper',
+    'Boost_SoulReaper',
+    'DriftTrail_SoulReaper',
+    'Vehicle:CarBody_Lime',
+    'VehicleCosmetics_Wheel:Wheel_Lime2'
+  ]) {
+    assert.strictEqual(isCosmeticTemplate(templateId), true, templateId);
+  }
+  assert.strictEqual(isCosmeticTemplate('VehicleMod:Handling'), false);
+  assert.strictEqual(isCosmeticTemplate('AthenaToken:Delilah'), false);
+
   const inventory = buildInventory(sampleCatalog(), new Set(['AthenaDance:EID_A']));
 
   assert.strictEqual(inventory.mtxOffers.length, 5);
@@ -450,6 +469,45 @@ function testCatalog() {
   assert.strictEqual(tokenInventory.eligible[0].tokenFree, true);
   assert.strictEqual(tokenInventory.eligible[0].price.finalPrice, 0);
   assert.strictEqual(tokenInventory.eligible[0].tokenUntil, tokenUntil);
+
+  // Vehicle bundles (Start Your Engines / BLEACH / TMNT) are token-covered
+  // too. These were previously dropped by the grant filter.
+  const vehicleUntil = new Date(Date.now() + 5 * 86400000).toISOString();
+  const vehicleInventory = buildInventory(
+    {
+      storefronts: [
+        {
+          name: 'BRWeeklyStorefront',
+          catalogEntries: [
+            sampleOffer('vehicle-bundle', 1500, 1500, [
+              'CarBody_Lime',
+              'CarSkin_Lime1',
+              'Wheel_Lime2',
+              'Booster_SoulReaper',
+              'DriftTrail_SoulReaper'
+            ]),
+            sampleOffer('vehicle-free', 0, 400, ['Wheel_Hakka'])
+          ]
+        }
+      ]
+    },
+    new Set(),
+    { tokenActive: true, tokenUntil: vehicleUntil }
+  );
+  assert.strictEqual(vehicleInventory.eligibleCount, 2);
+  const vehicleBundle = vehicleInventory.eligible.find(
+    (item) => item.offerId === 'vehicle-bundle'
+  );
+  assert.ok(vehicleBundle);
+  assert.strictEqual(vehicleBundle.isBundle, true);
+  assert.strictEqual(vehicleBundle.grants.length, 5);
+  assert.strictEqual(vehicleBundle.tokenFree, true);
+  assert.strictEqual(vehicleBundle.price.finalPrice, 0);
+  assert.strictEqual(vehicleBundle.tokenUntil, vehicleUntil);
+  const vehicleFree = vehicleInventory.eligible.find((item) => item.offerId === 'vehicle-free');
+  assert.ok(vehicleFree);
+  assert.strictEqual(vehicleFree.tokenFree, false);
+  assert.strictEqual(vehicleFree.price.finalPrice, 0);
 
   const activeProfile = {
     stats: {

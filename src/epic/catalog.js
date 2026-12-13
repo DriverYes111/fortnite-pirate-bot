@@ -95,14 +95,39 @@ function getMtxPrice(entry) {
 
 const NON_COSMETIC_ATHENA = /^Athena(Quest|Challenge|BattlePass|Account|Resource|Token|Currency)/;
 
-function isCosmeticTemplate(templateId) {
-  if (typeof templateId !== 'string' || !templateId.includes(':')) return false;
-  const prefix = templateId.slice(0, templateId.indexOf(':'));
+// Rocket Racing / vehicle cosmetics use their own backend prefixes instead of
+// Athena*. They are sold in the Item Shop and are covered by Pirate Shop
+// Access, but the old allowlist dropped them before they reached the queue.
+const VEHICLE_COSMETIC_PREFIX =
+  /^(CarBody|CarSkin|CarDecal|Wheel|Booster|Boost|DriftTrail)(_|$)/;
 
+function isVehicleCosmeticPrefix(prefix) {
+  if (
+    prefix === 'Vehicle' ||
+    prefix === 'VehicleCosmetic' ||
+    prefix === 'VehicleCosmetics' ||
+    prefix.startsWith('VehicleCosmetics_')
+  ) {
+    return true;
+  }
+  return VEHICLE_COSMETIC_PREFIX.test(prefix);
+}
+
+function isCosmeticTemplate(templateId) {
+  if (typeof templateId !== 'string') return false;
+  const value = templateId.trim();
+  if (!value) return false;
+
+  // Vehicle grants are sometimes delivered as a bare backend id
+  // ("CarBody_Lime") instead of the usual "Type:Id" wrapper.
+  const colon = value.indexOf(':');
+  if (colon === -1) return isVehicleCosmeticPrefix(value);
+
+  const prefix = value.slice(0, colon);
   if (prefix.startsWith('Athena')) return !NON_COSMETIC_ATHENA.test(prefix);
   if (prefix.startsWith('Sparks')) return true;
   if (prefix.startsWith('Cosmetic')) return true;
-  return prefix === 'Vehicle' || prefix === 'VehicleCosmetic';
+  return isVehicleCosmeticPrefix(prefix);
 }
 
 function cosmeticGrants(entry) {
