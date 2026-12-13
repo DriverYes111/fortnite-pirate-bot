@@ -767,6 +767,32 @@ function testCatalog() {
   assert.strictEqual(ownedInactive.tokenOwned, true);
   assert.strictEqual(ownedInactive.active, false);
 
+  // Token naming and activated-token shapes can drift; neither variation may
+  // disable the pricing fallback or hide an owned token.
+  const underscoreToken = detectPirateStatus(
+    {
+      items: {
+        token: { templateId: 'Token:DelilahShopToken_2027', quantity: 1, attributes: {} }
+      }
+    },
+    paidOnly
+  );
+  assert.strictEqual(underscoreToken.tokenOwned, true);
+  assert.strictEqual(underscoreToken.tokenItems[0].year, 2027);
+  const objectActivated = detectPirateStatus(
+    {
+      stats: {
+        attributes: {
+          in_app_purchases: {
+            activatedDelilahTokens: [{ templateId: 'Token:delilahshoptoken_2026' }]
+          }
+        }
+      }
+    },
+    paidOnly
+  );
+  assert.deepStrictEqual(objectActivated.activatedYears, [2026]);
+
   // While the token is active, the game catalog still shows regular prices.
   // The common_core purchase override is authoritative and makes Item Shop
   // cosmetics free at purchase time.

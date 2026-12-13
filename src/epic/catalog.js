@@ -558,7 +558,7 @@ function pirateTokenItems(commonCoreProfile) {
 
   for (const item of itemList(commonCoreProfile)) {
     const templateId = String(item?.templateId || '');
-    const match = templateId.match(/^Token:delilahshoptoken(\d{4})$/i);
+    const match = templateId.match(/^Token:delilahshoptoken_?(\d{4})$/i);
     if (!match) continue;
 
     tokens.push({
@@ -580,9 +580,21 @@ function pirateProfileStatus(commonCoreProfile) {
     purchases.delilahShopUntil ||
     null;
   const until = parseDate(rawUntil);
-  const activatedTokens = Array.isArray(purchases.activatedDelilahTokens)
-    ? purchases.activatedDelilahTokens.filter((value) => typeof value === 'string')
-    : [];
+  const rawActivatedTokens = purchases.activatedDelilahTokens;
+  const activatedTokenList = Array.isArray(rawActivatedTokens)
+    ? rawActivatedTokens
+    : typeof rawActivatedTokens === 'string'
+      ? rawActivatedTokens.split(/[,;\s]+/).filter(Boolean)
+      : [];
+  const activatedTokens = activatedTokenList
+    .map((value) => {
+      if (typeof value === 'string') return value;
+      if (value && typeof value === 'object') {
+        return value.templateId || value.token || value.id || '';
+      }
+      return '';
+    })
+    .filter((value) => typeof value === 'string' && value.length > 0);
 
   return {
     until: until ? until.toISOString() : null,
@@ -698,7 +710,7 @@ function detectPirateStatus(commonCoreProfile, inventory) {
   const active = activeFromPricing || activeFromProfile;
 
   const activatedYears = profileStatus.activatedTokens
-    .map((token) => String(token).match(/delilahshoptoken(\d{4})/i))
+    .map((token) => String(token).match(/delilahshoptoken_?(\d{4})/i))
     .filter(Boolean)
     .map((match) => Number(match[1]));
 
