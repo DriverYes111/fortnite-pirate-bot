@@ -205,6 +205,9 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
   const tokenCoveredOffers = [];
   const eligible = [];
   const ownedEligible = [];
+  let vehicleOffers = 0;
+  let vehicleEligible = 0;
+  let vehicleOwned = 0;
 
   for (const entry of offers) {
     const price = getMtxPrice(entry);
@@ -219,6 +222,7 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     const hasVehicleGrant = grants.some((grant) =>
       isVehicleCosmeticTemplate(grant?.templateId)
     );
+    if (hasVehicleGrant) vehicleOffers += 1;
     const inTokenShop =
       hasVehicleGrant || storefronts.some((name) => TOKEN_SHOP_STOREFRONTS.has(name));
     const excludedFromToken = meta.get('DelilahShopExcluded') === 'true';
@@ -288,8 +292,13 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
       tokenUntil: tokenCovered ? tokenUntil : null
     };
 
-    if (unownedGrants.length === 0) ownedEligible.push(item);
-    else eligible.push(item);
+    if (unownedGrants.length === 0) {
+      ownedEligible.push(item);
+      if (hasVehicleGrant) vehicleOwned += 1;
+    } else {
+      eligible.push(item);
+      if (hasVehicleGrant) vehicleEligible += 1;
+    }
   }
 
   return {
@@ -303,7 +312,10 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     eligibleCount: eligible.length,
     ownedCount: ownedEligible.length,
     zeroPriceCosmeticCount: eligible.length + ownedEligible.length,
-    tokenCoveredCount: tokenCoveredOffers.length
+    tokenCoveredCount: tokenCoveredOffers.length,
+    vehicleOffers,
+    vehicleEligible,
+    vehicleOwned
   };
 }
 

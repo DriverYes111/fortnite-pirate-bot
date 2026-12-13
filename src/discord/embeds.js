@@ -349,6 +349,22 @@ function buildSummaryPayload(summary) {
     );
   }
 
+  if (summary.inventory) {
+    const inventory = summary.inventory;
+    overview.addFields(
+      field(
+        'Shop coverage',
+        [
+          `Unowned: **${inventory.eligibleCount ?? 0}** • Owned: **${inventory.ownedCount ?? 0}**`,
+          `Token-covered: **${inventory.tokenCoveredCount ?? 0}**`,
+          `Vehicles: **${inventory.vehicleEligible ?? 0}** unowned • **${
+            inventory.vehicleOwned ?? 0
+          }** owned`
+        ].join('\n')
+      )
+    );
+  }
+
   if (description) overview.setDescription(description);
   overview.setFooter({ text: `Finished ${discordTime(summary.finishedAt || new Date(), 'R')}` });
 

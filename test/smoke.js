@@ -503,6 +503,9 @@ function testCatalog() {
     { tokenActive: true, tokenUntil: vehicleUntil }
   );
   assert.strictEqual(vehicleInventory.eligibleCount, 2);
+  assert.strictEqual(vehicleInventory.vehicleOffers, 3);
+  assert.strictEqual(vehicleInventory.vehicleEligible, 2);
+  assert.strictEqual(vehicleInventory.vehicleOwned, 0);
   assert.ok(
     !vehicleInventory.eligible.some((item) => item.offerId === 'vehicle-no-mtx'),
     'offers without a MtxCurrency price must not be queued'
@@ -629,6 +632,14 @@ function testEmbeds() {
     displayName: 'Test Account',
     shopExpiresAt: new Date(Date.now() + 3600000).toISOString(),
     pirate: { active: true, expiration: pirate.expiration },
+    inventory: {
+      eligibleCount: 2,
+      ownedCount: 1,
+      tokenCoveredCount: 2,
+      vehicleOffers: 3,
+      vehicleEligible: 1,
+      vehicleOwned: 2
+    },
     vbucks: { before: 1000, after: 1000, spent: null, warning: false },
     claimed: Array.from({ length: 20 }, (_, index) => ({
       offerId: `offer-${index}`,
@@ -649,6 +660,11 @@ function testEmbeds() {
   const payload = buildSummaryPayload(baseSummary);
   assert.ok(payload.embeds.length > 0);
   assert.strictEqual(payload.files.length, 0);
+  assert.ok(
+    payload.embeds[0].data.fields.some(
+      (item) => item.name === 'Shop coverage' && item.value.includes('Vehicles')
+    )
+  );
 
   const bigSummary = {
     ...baseSummary,
