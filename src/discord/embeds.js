@@ -359,8 +359,15 @@ function buildSummaryPayload(summary) {
           `Token-covered: **${inventory.tokenCoveredCount ?? 0}**`,
           `Vehicles: **${inventory.vehicleEligible ?? 0}** unowned • **${
             inventory.vehicleOwned ?? 0
-          }** owned`
-        ].join('\n')
+          }** owned`,
+          Number(inventory.vehicleSkipped ?? 0) > 0
+            ? `Vehicle skips: **${inventory.vehicleSkipped}** (**${
+                inventory.vehicleSkippedUnowned ?? 0
+              }** unowned)`
+            : null
+        ]
+          .filter(Boolean)
+          .join('\n')
       )
     );
   }

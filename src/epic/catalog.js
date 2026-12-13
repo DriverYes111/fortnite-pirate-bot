@@ -208,6 +208,10 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
   let vehicleOffers = 0;
   let vehicleEligible = 0;
   let vehicleOwned = 0;
+  let vehicleSkipped = 0;
+  let vehicleSkippedUnowned = 0;
+  let vehicleSkippedNoPrice = 0;
+  let vehicleSkippedExcluded = 0;
 
   for (const entry of offers) {
     const price = getMtxPrice(entry);
@@ -243,7 +247,19 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
       Boolean(price) &&
       price.currencyType === 'MtxCurrency';
 
-    if (!actualZeroPrice && !tokenCovered) continue;
+    if (!actualZeroPrice && !tokenCovered) {
+      if (hasVehicleGrant) {
+        vehicleSkipped += 1;
+        if (!price) vehicleSkippedNoPrice += 1;
+        else if (excludedFromToken) vehicleSkippedExcluded += 1;
+        if (
+          grants.some((grant) => grant.templateId && !owned.has(grant.templateId))
+        ) {
+          vehicleSkippedUnowned += 1;
+        }
+      }
+      continue;
+    }
 
     if (actualZeroPrice) {
       zeroPriceOffers.push(entry);
@@ -315,7 +331,11 @@ function buildInventory(catalog, ownedTemplateIds, options = {}) {
     tokenCoveredCount: tokenCoveredOffers.length,
     vehicleOffers,
     vehicleEligible,
-    vehicleOwned
+    vehicleOwned,
+    vehicleSkipped,
+    vehicleSkippedUnowned,
+    vehicleSkippedNoPrice,
+    vehicleSkippedExcluded
   };
 }
 

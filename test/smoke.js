@@ -494,6 +494,22 @@ function testCatalog() {
               prices: [{ currencyType: 'RealMoney', finalPrice: 0, regularPrice: 0 }],
               itemGrants: [{ templateId: 'CarBody_Fuse', quantity: 1 }],
               metaInfo: []
+            },
+            {
+              offerId: 'vehicle-excluded',
+              devName: 'Excluded vehicle',
+              offerType: 'StaticPrice',
+              prices: [
+                {
+                  currencyType: 'MtxCurrency',
+                  currencySubType: '',
+                  regularPrice: 400,
+                  basePrice: 400,
+                  finalPrice: 400
+                }
+              ],
+              itemGrants: [{ templateId: 'CarBody_Excluded', quantity: 1 }],
+              metaInfo: [{ key: 'DelilahShopExcluded', value: 'true' }]
             }
           ]
         }
@@ -503,9 +519,13 @@ function testCatalog() {
     { tokenActive: true, tokenUntil: vehicleUntil }
   );
   assert.strictEqual(vehicleInventory.eligibleCount, 2);
-  assert.strictEqual(vehicleInventory.vehicleOffers, 3);
+  assert.strictEqual(vehicleInventory.vehicleOffers, 4);
   assert.strictEqual(vehicleInventory.vehicleEligible, 2);
   assert.strictEqual(vehicleInventory.vehicleOwned, 0);
+  assert.strictEqual(vehicleInventory.vehicleSkipped, 2);
+  assert.strictEqual(vehicleInventory.vehicleSkippedUnowned, 2);
+  assert.strictEqual(vehicleInventory.vehicleSkippedNoPrice, 1);
+  assert.strictEqual(vehicleInventory.vehicleSkippedExcluded, 1);
   assert.ok(
     !vehicleInventory.eligible.some((item) => item.offerId === 'vehicle-no-mtx'),
     'offers without a MtxCurrency price must not be queued'

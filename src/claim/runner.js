@@ -140,7 +140,11 @@ class ClaimRunner {
         tokenCoveredCount: inventory.tokenCoveredCount,
         vehicleOffers: inventory.vehicleOffers,
         vehicleEligible: inventory.vehicleEligible,
-        vehicleOwned: inventory.vehicleOwned
+        vehicleOwned: inventory.vehicleOwned,
+        vehicleSkipped: inventory.vehicleSkipped,
+        vehicleSkippedUnowned: inventory.vehicleSkippedUnowned,
+        vehicleSkippedNoPrice: inventory.vehicleSkippedNoPrice,
+        vehicleSkippedExcluded: inventory.vehicleSkippedExcluded
       };
 
       progress({ phase: 'loaded', summary });
