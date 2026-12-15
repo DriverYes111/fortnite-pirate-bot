@@ -180,6 +180,95 @@ async function testAccounts() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+function testGuildMembershipAccess() {
+  return (async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pirate-guild-test-'));
+    const ownerId = '111111111111111111';
+    const legacyId = '222222222222222222';
+    const memberId = '444444444444444444';
+    const outsiderId = '555555555555555555';
+    const guildId = '999999999999999999';
+    const fetched = [];
+    const guild = {
+      id: guildId,
+      members: {
+        fetch: async (id) => {
+          fetched.push(id);
+          if (id === memberId || id === ownerId) return { id };
+          const err = new Error('Unknown Member');
+          err.code = 10007;
+          throw err;
+        }
+      }
+    };
+    const client = {
+      isReady: () => true,
+      guilds: { cache: new Map([[guildId, guild]]) },
+      users: {
+        fetch: async () => {
+          const err = new Error('Unknown User');
+          err.code = 10013;
+          throw err;
+        }
+      }
+    };
+    const baseConfig = {
+      dataDir: dir,
+      secretsFile: path.join(dir, 'secrets.json'),
+      masterKey: crypto.randomBytes(32),
+      discord: {
+        ownerId,
+        authorizedIds: [ownerId, legacyId],
+        guildId,
+        allowGuildMembers: true
+      },
+      claim: { lockedReminderHours: 6 }
+    };
+
+    const accounts = new AccountManager({ client, config: baseConfig, state: {} });
+
+    // Any member of the configured server is accepted and gets a personal entry.
+    assert.strictEqual(await accounts.canUse(memberId), true);
+    assert.strictEqual(accounts.entries.has(memberId), true);
+    assert.ok(accounts.entry(memberId).filePath.includes(memberId));
+    assert.notStrictEqual(accounts.entry(memberId).vault, accounts.entry(ownerId).vault);
+    assert.strictEqual(accounts.isLinked(memberId), false);
+
+    // Membership is cached, so repeated commands do not hammer Discord.
+    assert.strictEqual(await accounts.canUse(memberId), true);
+    assert.deepStrictEqual(fetched, [memberId]);
+
+    // Outsiders are rejected and no entry or vault is created for them.
+    assert.strictEqual(await accounts.canUse(outsiderId), false);
+    assert.strictEqual(accounts.entries.has(outsiderId), false);
+
+    // The old ID allowlist no longer bypasses guild membership in server mode.
+    assert.strictEqual(await accounts.canUse(legacyId), false);
+    assert.strictEqual(accounts.entries.has(legacyId), false);
+
+    // The owner is always allowed without a guild lookup.
+    assert.strictEqual(await accounts.canUse(ownerId), true);
+    assert.deepStrictEqual(fetched, [memberId, outsiderId, legacyId]);
+
+    // With guild access disabled, existing allowlisted IDs work again.
+    const closed = new AccountManager({
+      client,
+      config: {
+        ...baseConfig,
+        discord: { ...baseConfig.discord, allowGuildMembers: false }
+      },
+      state: {}
+    });
+    assert.strictEqual(await closed.canUse(memberId), false);
+    assert.strictEqual(await closed.canUse(ownerId), true);
+    assert.strictEqual(await closed.canUse(legacyId), true);
+    assert.strictEqual(closed.entries.has(memberId), false);
+    assert.strictEqual(closed.entries.has(legacyId), true);
+
+    fs.rmSync(dir, { recursive: true, force: true });
+  })();
+}
+
 function testDailyDigestDecision() {
   const manager = Object.create(AccountManager.prototype);
   manager.config = { claim: { dailyDigest: true } };
@@ -1642,9 +1731,10 @@ function testHealthServer() {
     state,
     accounts: {
       getHealthSummary: () => ({
-        authorized: 3,
+        known: 3,
         linked: 1,
         unlocked: 1,
+        guildAccess: true,
         claiming
       })
     },
@@ -1663,9 +1753,10 @@ function testHealthServer() {
         assert.strictEqual(body.linked, true);
         assert.strictEqual(body.discord, 'starting');
         assert.deepStrictEqual(body.accounts, {
-          authorized: 3,
+          known: 3,
           linked: 1,
-          unlocked: 1
+          unlocked: 1,
+          guildAccess: true
         });
         assert.strictEqual(body.claimCycle.everyMinutes, 10);
         assert.strictEqual(body.schedulerHealthy, true);
@@ -1697,6 +1788,7 @@ async function main() {
   testSecrets();
   testVault();
   await testAccounts();
+  await testGuildMembershipAccess();
   testDailyDigestDecision();
   await testAccountCycleBusyRetry();
   await testSchedulerCatchUp();

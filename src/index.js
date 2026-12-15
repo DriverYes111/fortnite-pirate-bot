@@ -184,7 +184,6 @@ async function onReady(readyClient) {
         buildOnlineEmbed({
           linkedCount: health.linked,
           unlockedCount: health.unlocked,
-          authorizedCount: health.authorized,
           nextClaimAt: state.nextClaimAt,
           lastClaimAt: state.lastClaimAt,
           restarts,

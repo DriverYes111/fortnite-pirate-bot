@@ -94,8 +94,8 @@ for (const [name, value] of [
   }
 }
 
-// The owner is always authorized. Additional ID(s) are comma- or
-// whitespace-separated in AUTHORIZED_DISCORD_IDS.
+// The owner is always allowed. AUTHORIZED_DISCORD_IDS is the allowlist-only
+// fallback used when ALLOW_GUILD_MEMBERS is false or DISCORD_GUILD_ID is unset.
 const authorizedIds = [
   ...new Set([ownerDiscordId, ...readList('AUTHORIZED_DISCORD_IDS')])
 ];
@@ -127,6 +127,10 @@ module.exports = {
     ownerId: ownerDiscordId,
     authorizedIds,
     guildId: discordGuildId || null,
+    // When the bot is registered in one server, let any member of that server
+    // link their own Epic account. Without a guild ID this stays false so the
+    // bot cannot accidentally open up to every server it is invited to.
+    allowGuildMembers: Boolean(discordGuildId) && readBool('ALLOW_GUILD_MEMBERS', true),
     summaryChannelId: summaryChannelId || null
   },
 

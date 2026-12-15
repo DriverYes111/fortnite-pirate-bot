@@ -21,9 +21,10 @@ function createWebServer({ config, state, accounts, client }) {
   // names, Discord IDs, or vault contents.
   app.get('/health', (req, res) => {
     const accountHealth = accounts?.getHealthSummary?.() || {
-      authorized: 0,
+      known: 0,
       linked: 0,
       unlocked: 0,
+      guildAccess: false,
       claiming: false
     };
 
@@ -50,9 +51,10 @@ function createWebServer({ config, state, accounts, client }) {
       schedulerAgeSeconds:
         lastCronAgeMs === null ? null : Math.max(0, Math.floor(lastCronAgeMs / 1000)),
       accounts: {
-        authorized: accountHealth.authorized,
+        known: accountHealth.known,
         linked: accountHealth.linked,
-        unlocked: accountHealth.unlocked
+        unlocked: accountHealth.unlocked,
+        guildAccess: Boolean(accountHealth.guildAccess)
       },
       linked: accountHealth.linked > 0,
       claiming: Boolean(accountHealth.claiming),

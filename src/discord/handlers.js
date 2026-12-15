@@ -82,9 +82,10 @@ function scheduleAccountCheck(accounts, discordId, source) {
 }
 
 async function requireAuthorized(interaction, accounts) {
-  if (accounts.isAuthorized(interaction.user.id)) return true;
+  if (await accounts.canUse(interaction.user.id)) return true;
   await replyEphemeral(interaction, {
-    content: 'This bot is private. Ask the owner to add your Discord ID first.'
+    content:
+      'Only members of the bot’s Discord server can use it. Join the server, then run the command again.'
   });
   return false;
 }

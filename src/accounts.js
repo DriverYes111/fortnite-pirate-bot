@@ -66,8 +66,19 @@ class AccountManager {
     // giving up; tests shorten these delays.
     this.restoreRetryDelaysMs = [2000, 5000];
     this.restoreFailed = new Set();
+    // Guild membership checks are cached so every command does not hit the
+    // Discord REST API. Positive results last longer than negative ones.
+    this.memberCache = new Map();
+    this.memberCacheTtlMs = 10 * 60 * 1000;
+    this.memberDenyTtlMs = 60 * 1000;
 
-    for (const discordId of config.discord.authorizedIds) {
+    // In server-wide mode only the owner's vault is restored on startup. Other
+    // members' vaults are restored lazily from their own DMs after membership
+    // is verified. Without server-wide access, preload the explicit allowlist.
+    const initialIds = config.discord.allowGuildMembers
+      ? [config.discord.ownerId]
+      : config.discord.authorizedIds;
+    for (const discordId of initialIds) {
       const entry = this._newEntry(discordId);
       this.entries.set(entry.discordId, entry);
     }
@@ -137,9 +148,87 @@ class AccountManager {
     return this.entries.has(String(discordId));
   }
 
+  // Server-wide access replaces the old ID allowlist. When enabled, the owner
+  // and any current member of the one configured guild may use the bot; IDs in
+  // AUTHORIZED_DISCORD_IDS no longer bypass the guild check. When disabled (or
+  // when no guild is configured), the owner plus AUTHORIZED_DISCORD_IDS work as
+  // before. An entry is created lazily on first use, and its DM vault backup is
+  // restored for hosts without a persistent disk.
+  async canUse(discordId) {
+    const id = String(discordId);
+    const ownerId = String(this.config.discord.ownerId);
+    const guildMode = Boolean(
+      this.config.discord.allowGuildMembers && this.config.discord.guildId
+    );
+    const explicitlyAllowed =
+      id === ownerId ||
+      (!guildMode && (this.config.discord.authorizedIds || []).includes(id));
+
+    if (!explicitlyAllowed) {
+      if (!guildMode) return false;
+      if (!(await this._isGuildMember(id))) return false;
+    }
+
+    let entry = this.entries.get(id);
+    if (!entry) {
+      entry = this._newEntry(id);
+      this.entries.set(entry.discordId, entry);
+      entry.restorePromise = this._restoreNewEntry(entry).finally(() => {
+        entry.restorePromise = null;
+      });
+    }
+    if (entry.restorePromise) await entry.restorePromise;
+    return true;
+  }
+
+  async _restoreNewEntry(entry) {
+    try {
+      await this._restoreEntryFromDiscord(entry);
+    } catch (err) {
+      logger.warn('Could not restore a member vault from Discord', errorInfo(err));
+    }
+  }
+
+  async _isGuildMember(discordId) {
+    const id = String(discordId);
+    const cached = this.memberCache.get(id);
+    if (cached && Date.now() < cached.expiresAt) return cached.allowed;
+
+    let allowed = false;
+    try {
+      const guild =
+        this.client?.guilds?.cache?.get(this.config.discord.guildId) ||
+        (await this.client.guilds.fetch(this.config.discord.guildId));
+      if (guild) {
+        await guild.members.fetch(id);
+        allowed = true;
+      }
+    } catch (err) {
+      // 10007 = Unknown Member, 10004 = Unknown Guild. Anything else is a
+      // transient Discord failure; deny for now and retry after a short TTL.
+      if (err?.code !== 10007 && err?.code !== 10004) {
+        logger.warn('Could not verify Discord guild membership', errorInfo(err));
+      }
+    }
+
+    this.memberCache.set(id, {
+      allowed,
+      expiresAt: Date.now() + (allowed ? this.memberCacheTtlMs : this.memberDenyTtlMs)
+    });
+
+    if (this.memberCache.size > 5000) {
+      const now = Date.now();
+      for (const [key, value] of this.memberCache) {
+        if (now >= value.expiresAt) this.memberCache.delete(key);
+      }
+    }
+
+    return allowed;
+  }
+
   entry(discordId) {
     const entry = this.entries.get(String(discordId));
-    if (!entry) throw new Error('This Discord user is not authorized to use the bot.');
+    if (!entry) throw new Error('This Discord user is not allowed to use the bot.');
     return entry;
   }
 
@@ -213,6 +302,7 @@ class AccountManager {
 
   async initializeLocal() {
     fs.mkdirSync(this.accountsDir, { recursive: true, mode: 0o700 });
+    this._discoverLocalEntries();
     await this._migrateLegacyOwner();
 
     for (const entry of this.entries.values()) {
@@ -232,6 +322,27 @@ class AccountManager {
           logger.warn('Could not auto-unlock the owner Epic vault', errorInfo(err));
         }
       }
+    }
+  }
+
+  // Local vault files are the only record of members who linked before a
+  // restart on hosts with a persistent disk. On Render they are recreated
+  // lazily from each member's own DM backup on their next command.
+  _discoverLocalEntries() {
+    let files = [];
+    try {
+      files = fs.readdirSync(this.accountsDir);
+    } catch (err) {
+      logger.warn('Could not scan the accounts directory', errorInfo(err));
+      return;
+    }
+
+    for (const file of files) {
+      if (!file.endsWith('.json')) continue;
+      const discordId = file.slice(0, -5);
+      if (!/^\d{5,25}$/.test(discordId) || this.entries.has(discordId)) continue;
+      const entry = this._newEntry(discordId);
+      this.entries.set(entry.discordId, entry);
     }
   }
 
@@ -903,9 +1014,12 @@ class AccountManager {
   getHealthSummary() {
     const entries = [...this.entries.values()];
     return {
-      authorized: entries.length,
+      known: entries.length,
       linked: entries.filter((entry) => entry.linked).length,
       unlocked: entries.filter((entry) => entry.linked && entry.unlocked).length,
+      guildAccess: Boolean(
+        this.config.discord.allowGuildMembers && this.config.discord.guildId
+      ),
       claiming:
         Boolean(this.cycle) ||
         entries.some((entry) => Boolean(entry.claimRunner?.isRunning()))

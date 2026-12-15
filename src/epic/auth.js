@@ -438,7 +438,7 @@ class TokenManager {
     this.store.save(record);
     this.prime(normalizeToken(freshToken, record));
 
-    // Do not log the Epic display name or account ID: other allowlisted users
+    // Do not log the Epic display name or account ID: other server members
     // share this process, and their account data is private to them.
     logger.info('Epic device authorization created and verified.');
     return record;

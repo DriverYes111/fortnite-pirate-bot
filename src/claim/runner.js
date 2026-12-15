@@ -310,7 +310,7 @@ class ClaimRunner {
           });
           // The item label and Epic error go only into the user's private DM.
           // The shared process log records that a failure happened, not what
-          // another allowlisted user was trying to claim.
+          // another server member was trying to claim.
           logger.warn(
             `A claim failed (${result.attempts || 0} attempt(s)); details are in the private summary.`
           );

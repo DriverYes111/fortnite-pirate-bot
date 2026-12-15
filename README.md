@@ -1,6 +1,6 @@
 # Fortnite Pirate Shop Bot
 
-A private Discord bot for a small allowlist of people and **their own Epic Games accounts**. It checks the Fortnite Item Shop every **10 minutes**, reports **Pirate Shop Access**, and claims eligible **0 V-Buck** Item Shop cosmetics automatically. Each Discord user links a separate Epic account and holds their own recovery key; the bot owner cannot read another user's vault.
+A server-wide Discord bot for **your own Epic Games account**. Any member of the bot's Discord server can link their own account. It checks the Fortnite Item Shop every **10 minutes**, reports **Pirate Shop Access**, and claims eligible **0 V-Buck** Item Shop cosmetics automatically. Each Discord user links a separate Epic account and holds their own recovery key; the bot owner cannot read another user's vault.
 
 > **Not affiliated with Epic Games.** Account automation may violate Epic's Terms of Service. Use this only on an account you own, at your own risk.
 
@@ -63,7 +63,7 @@ Only the official Epic storefront is used for purchases. Third-party APIs (inclu
 
 ## Safety model
 
-- **Allowlist only.** `OWNER_DISCORD_ID` plus `AUTHORIZED_DISCORD_IDS`; every command and button is checked against that list.
+- **Server-wide access.** Anyone in the bot's Discord server (`DISCORD_GUILD_ID`) can use the bot without owner approval or a hardcoded ID list. Membership is checked against that server (and cached briefly); only the owner (`OWNER_DISCORD_ID`) is always allowed. `AUTHORIZED_DISCORD_IDS` is ignored while server-wide access is on. Set `ALLOW_GUILD_MEMBERS=false` (or leave `DISCORD_GUILD_ID` empty) to restore allowlist-only mode.
 - **One Epic account per Discord user.** `/login`, `/unlock`, `/lock`, `/accounts`, `/shopcheck`, `/claimall`, and `/logout` only operate on the calling user's vault. There is no command that can read another user's account.
 - **No Epic password.** The bot uses Epic's OAuth device authorization flow.
 - **User-held encryption.** Each vault is AES-256-GCM encrypted with a one-time 256-bit recovery key. The bot stores ciphertext only; the key is kept in memory after `/unlock` and is never written to disk or Render env.
@@ -84,7 +84,7 @@ Never share your recovery key with anyone, including the bot owner. A user who l
 
 - Node.js **20 or newer** (Node 24 recommended)
 - A Discord application and bot token
-- A private Discord server (so the bot can DM you)
+- A Discord server (so the bot can DM members)
 - An Epic account that owns Fortnite
 - The Pirate Shop token already **activated in-game** (Item Shop → Plunder the Item Shop)
 
@@ -155,10 +155,10 @@ fortnite-pirate-bot/
      ```text
      https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=52224
      ```
-5. Invite the bot to your private server.
+5. Invite the bot to your server.
 6. Enable **Developer Mode** in Discord settings, then copy:
    - Your user ID (right-click yourself → **Copy User ID**) → `OWNER_DISCORD_ID`
-   - The server ID (right-click server → **Copy Server ID**) → `DISCORD_GUILD_ID`
+   - The server ID (right-click server → **Copy Server ID**) → `DISCORD_GUILD_ID`. Every member of this server can use the bot.
    - Optional summary channel ID → `SUMMARY_CHANNEL_ID`
 7. In the Developer Portal, copy the **Application ID** → `DISCORD_CLIENT_ID`.
 
@@ -185,12 +185,17 @@ Fill in at minimum:
 DISCORD_TOKEN=your-bot-token
 DISCORD_CLIENT_ID=your-application-id
 OWNER_DISCORD_ID=your-discord-user-id
-AUTHORIZED_DISCORD_IDS=friend-id-1,friend-id-2
-DISCORD_GUILD_ID=your-private-server-id
+DISCORD_GUILD_ID=your-server-id
+# Optional, allowlist-only mode. Used only when ALLOW_GUILD_MEMBERS=false or
+# DISCORD_GUILD_ID is empty. Ignored while server-wide access is active.
+AUTHORIZED_DISCORD_IDS=
+# Set to false to disable server-wide access and allow only OWNER_DISCORD_ID
+# plus AUTHORIZED_DISCORD_IDS.
+ALLOW_GUILD_MEMBERS=true
 MASTER_KEY=the-output-from-npm-run-keygen
 ```
 
-Leave `AUTHORIZED_DISCORD_IDS` empty for a single-user bot. The owner is always authorized. Do not put real Discord IDs in a public repository's tracked files; set them in `.env` or the host's environment.
+With `DISCORD_GUILD_ID` set, every member of that server can run `/login` to link their own Epic account. `AUTHORIZED_DISCORD_IDS` is only used when `ALLOW_GUILD_MEMBERS=false` or no guild ID is set. The owner is always allowed. Do not put real Discord IDs in a public repository's tracked files; set them in `.env` or the host's environment.
 
 Leave the Epic client credentials at their defaults. The PC client completes the authorization code, then the bot exchanges that session to Epic's public **Android** client, which has the device-auth permission and refreshes the saved login. Do not change either Epic client after linking without running `/logout` and `/login` again.
 
@@ -461,8 +466,8 @@ The bot exposes only `GET /health` and `GET /`. No secrets are returned.
 
 - A non-owner user's vault cannot be decrypted by the owner, `MASTER_KEY`, the repo, or the bot's disk. Only that user's recovery key can decrypt it.
 - The owner should keep `MASTER_KEY` safe. The migrated owner vault uses a key derived from it and auto-unlocks, so no separate owner recovery key is shown; if `MASTER_KEY` is lost, the owner must `/login force:true`.
-- On a host with an ephemeral disk (Render), the DM backup is what survives a deploy. Users must not delete it.
-- If you move hosts, set the same `MASTER_KEY`; each user's vault is restored from their DM backup on startup. Do not copy ciphertext without the matching recovery key.
+- On a host with an ephemeral disk (Render), the DM backup is what survives a deploy. Users must not delete it. After a restart, a member's vault is restored from their own DM backup the first time they use a command, then unlocked with `/unlock`.
+- If you move hosts, set the same `MASTER_KEY`; the owner vault restores on startup, and each member's vault restores from their own DM backup on their first command. Do not copy ciphertext without the matching recovery key.
 - `/logout` revokes the device auth at Epic (best effort) and deletes both the local vault and the DM backup.
 - `.gitignore` already excludes `.env`, `data/`, and `node_modules/`.
 
@@ -507,10 +512,10 @@ No. It only purchases offers whose selected `MtxCurrency` price is exactly `0`, 
 No. Activation is manual: **Item Shop → Plunder the Item Shop**. After activation, the bot can claim the free offers.
 
 **Can friends use it?**
-Yes, if you add their Discord IDs to `AUTHORIZED_DISCORD_IDS`. Each person runs `/login` for their own Epic account and gets their own vault, recovery key, and DM summaries. They cannot see or control anyone else's account.
+Yes. Anyone who is a member of the bot's Discord server can run `/login` for their own Epic account. Each person gets their own vault, recovery key, and DM summaries. Nobody can see or control anyone else's account, and no owner approval or Discord ID list is needed. Set `ALLOW_GUILD_MEMBERS=false` if you want to return to `AUTHORIZED_DISCORD_IDS` only.
 
 **Can I link multiple Epic accounts?**
-Yes: one Epic account per authorized Discord user. The owner can link one Epic account to their own Discord ID, and each additional authorized user links one to theirs. You cannot link two Epic accounts to the same Discord user at once; use `/login force:true` to replace one.
+Yes: one Epic account per Discord user. The owner can link one Epic account to their own Discord ID, and each other server member links one to theirs. You cannot link two Epic accounts to the same Discord user at once; use `/login force:true` to replace one.
 
 **Can the bot owner read my Epic credentials?**
 Not from the vault or DM backup: both are ciphertext encrypted with a key only you hold. The owner does control the source code and hosting, so a malicious owner could deploy code that captures your key when you paste it. Only run this bot on a host you trust, and never share your recovery key. The owner can see aggregate health counts, not your account name or items.

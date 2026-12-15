@@ -465,7 +465,6 @@ function buildSummaryPayload(summary) {
 function buildOnlineEmbed({
   linkedCount = 0,
   unlockedCount = 0,
-  authorizedCount = 1,
   nextClaimAt = null,
   lastClaimAt = null,
   restarts = 0,
@@ -475,7 +474,7 @@ function buildOnlineEmbed({
   const locked = Math.max(0, linkedCount - unlockedCount);
 
   const fields = [
-    field('Epic accounts', `${linkedCount}/${authorizedCount} linked`, true),
+    field('Linked accounts', `${linkedCount}`, true),
     field('Unlocked now', `${unlockedCount}/${linkedCount || 0}`, true),
     field('Last claim', lastClaimAt ? discordTime(lastClaimAt, 'R') : 'Never', true),
     field('Next automatic check', nextClaimAt ? discordTime(nextClaimAt, 'R') : 'In ~10 minutes')
@@ -554,9 +553,9 @@ function buildHelpEmbed() {
     .setTitle('🏴‍☠️ Pirate Shop Bot Help')
     .setColor(COLORS.blue)
     .setDescription(
-      'A private bot for **your own Epic account**. It checks the Item Shop every 10 minutes, ' +
-        'claims eligible unowned cosmetics for 0 V-Bucks while Pirate Shop Access is active, ' +
-        'and never activates the token for you.'
+      'A server bot for **your own Epic account**. Any member of this Discord server can link ' +
+        'their own account. It checks the Item Shop every 10 minutes, claims eligible unowned ' +
+        'cosmetics for 0 V-Bucks while Pirate Shop Access is active, and never activates the token for you.'
     )
     .addFields(
       field(
@@ -575,6 +574,7 @@ function buildHelpEmbed() {
       field(
         'First-time login',
         [
+          'Anyone in this Discord server can use the bot. No owner approval is needed.',
           '**1.** Run `/login` and open the Epic sign-in link.',
           '**2.** Click **Submit code**, paste the `authorizationCode`, and leave the recovery key blank to generate one.',
           '**3.** The bot shows the recovery key once. Save it immediately.',
@@ -601,7 +601,7 @@ function buildHelpEmbed() {
         'Privacy',
         [
           'Your Epic device credentials are encrypted with a 256-bit key that only you hold. The bot stores ciphertext, and your DM backup is also ciphertext.',
-          'The bot owner cannot decrypt your vault from the bot’s storage or DMs. Per-user commands are scoped to the caller; summaries are DM’d only to the account owner.',
+          'The bot owner cannot decrypt your vault from the bot’s storage or DMs. Per-user commands are scoped to the caller; summaries are DM’d only to the account owner. Other server members can use the bot for their own accounts, but cannot see or touch yours.',
           'The owner does control the hosting and source code. Absolute protection from a malicious owner requires running your own instance. Never share your recovery key with anyone, including the owner.'
         ].join('\n')
       ),
