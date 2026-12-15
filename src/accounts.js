@@ -887,7 +887,23 @@ class AccountManager {
     }
   }
 
+  // Automatic claim cycles also stop for someone who is no longer a member of
+  // the configured server (subject to the same short membership cache).
+  async _isAllowedNow(discordId) {
+    const id = String(discordId);
+    const guildMode = Boolean(
+      this.config.discord.allowGuildMembers && this.config.discord.guildId
+    );
+    if (!guildMode) return true;
+    if (id === String(this.config.discord.ownerId)) return true;
+    return this._isGuildMember(id);
+  }
+
   async _runForEntry(entry, { source, force }) {
+    if (!(await this._isAllowedNow(entry.discordId))) {
+      return { discordId: entry.discordId, skipped: 'not_member' };
+    }
+
     if (!entry.linked) {
       return { discordId: entry.discordId, skipped: 'unlinked' };
     }

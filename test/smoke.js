@@ -265,6 +265,11 @@ function testGuildMembershipAccess() {
     assert.strictEqual(closed.entries.has(memberId), false);
     assert.strictEqual(closed.entries.has(legacyId), true);
 
+    // Removing someone from the server stops automatic claims on the next cycle.
+    assert.strictEqual(await accounts._isAllowedNow(memberId), true);
+    assert.strictEqual(await accounts._isAllowedNow(legacyId), false);
+    assert.strictEqual(await accounts._isAllowedNow(ownerId), true);
+
     fs.rmSync(dir, { recursive: true, force: true });
   })();
 }
